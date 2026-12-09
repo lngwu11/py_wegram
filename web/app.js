@@ -270,7 +270,7 @@ async function renderSettings(seq) {
         <section class="card">
             <div class="card-header">运行参数</div>
             <div class="card-body">
-            <label class="label">ntfy 地址</label>
+            <label class="label">推送 Webhook（企微）</label>
             <input id="ntfy" type="text" value="${escapeHtml(cfg.ntfy_url)}">
             <label class="label">视频下载上限（MB，0 表示不限制）</label>
             <input id="video-mb" type="text" value="${mb}">

@@ -1,6 +1,7 @@
 logfile: "./logs/wegram.log"
 loglevel: "debug"
-ntfy_url: ""
+# 红包/NOTIFY 推送地址（支持企微机器人 webhook）
+ntfy_url: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=YOUR_KEY"
 
 service:
   port: 8088

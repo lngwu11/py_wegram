@@ -141,4 +141,4 @@ def do_put(url, data=None, json=None, headers=None, params=None):
 
 # contact_name="仅仅语音"
 # notify_msg = f"收到群[{contact_name}]红包"
-# do_post("https://ntfy.sh/lngwu00", data=notify_msg.encode('utf-8'))
+# do_post(wecom_webhook, json={"msgtype": "text", "text": {"content": notify_msg}})

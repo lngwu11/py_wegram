@@ -164,10 +164,18 @@ class Notifier:
 
         time_str = message.record['time'].strftime("%Y-%m-%d %H:%M:%S")
         msg = message.record['message']
-        data = f"{time_str} | {level}\n{msg}"
+        content = f"{time_str} | {level}\n{msg}"
 
         try:
-            requests.post(self.url, data=data.encode(encoding='utf-8'))
+            # 企微机器人 webhook
+            if "qyapi.weixin.qq.com" in self.url:
+                requests.post(
+                    self.url,
+                    json={"msgtype": "text", "text": {"content": content}},
+                    timeout=10,
+                )
+            else:
+                requests.post(self.url, data=content.encode(encoding='utf-8'), timeout=10)
         except RequestException as e:
             err = e if e.response is None else e.response.content.decode()
             logger.error(f"Failed to post log to: {self.url}, err: {err}")

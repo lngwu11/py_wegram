@@ -298,8 +298,11 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
 
             # 过滤不抢的群
             if all(name not in contact_name for name in (get_config("qhb").get("blacklist") or [])):
-                notify_msg = f"收到来自群[{contact_name}]-[{sender_name}]的红包".encode('utf-8')
-                httpapi.do_post(config.cfg.ntfy_url, notify_msg)
+                notify_msg = f"收到来自群[{contact_name}]-[{sender_name}]的红包"
+                httpapi.do_post(
+                    config.cfg.ntfy_url,
+                    json={"msgtype": "text", "text": {"content": notify_msg}},
+                )
                 # 自动抢红包
                 time.sleep(random.randint(1, 5))
                 logger.warning("~~~~~抢hb~~~~~~~")
