@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { Avatar } from "@/components/avatar";
 import type { Contact } from "@/lib/types";
 
 type Page = { total: number; items: Contact[] };
@@ -136,6 +137,7 @@ export default function ContactsPage() {
           <thead className="text-xs text-muted">
             <tr>
               <th className="px-4 py-3"></th>
+              <th className="w-12"></th>
               <th>名称</th>
               <th>备注</th>
               <th>wxid</th>
@@ -148,10 +150,12 @@ export default function ContactsPage() {
           <tbody>
             {items.map((item) => {
               const remark = remarkName(item);
+              const nick = nickName(item);
               return (
                 <tr key={item.wxId} className="border-t border-line">
                   <td className="px-4"><input type="checkbox" checked={picked.includes(item.wxId)} onChange={(e) => setPicked((prev) => e.target.checked ? [...prev, item.wxId] : prev.filter((id) => id !== item.wxId))} /></td>
-                  <td className="py-3">{nickName(item)}</td>
+                  <td className="py-2 pr-1"><Avatar src={item.avatar} label={nick} size={32} /></td>
+                  <td className="py-3">{nick}</td>
                   <td>{remark || "—"}</td>
                   <td className="text-muted">{item.wxId}</td>
                   <td className="text-muted">{item.labelIds || "—"}</td>

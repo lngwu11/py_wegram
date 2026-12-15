@@ -362,11 +362,12 @@ class ContactManager:
     async def sync_from_wechat(self) -> dict:
         """从 wechat861 的好友列表拉取通讯录。"""
         try:
-            friend_contacts, chatroom_contacts, _gh = await wechat_contacts.get_friends()
+            friend_contacts, chatroom_contacts, gh_contacts = await wechat_contacts.get_friends()
         except Exception as e:
             logger.error(f"获取通讯录失败: {e}")
             return {"ok": False, "message": "没有从 wechat861 取到通讯录", "added": 0, "total": len(self.contacts)}
-        all_contacts = list(friend_contacts) + list(chatroom_contacts)
+        # 含公众号 gh_，否则消息页「公众号」分栏没有头像/昵称
+        all_contacts = list(friend_contacts) + list(chatroom_contacts) + list(gh_contacts or [])
         if not all_contacts:
             return {"ok": False, "message": "没有从 wechat861 取到通讯录", "added": 0, "total": len(self.contacts)}
 
@@ -385,6 +386,9 @@ class ContactManager:
                     continue
                 existing = self.wxid_to_contact.get(wxid)
                 is_group = wxid.endswith("@chatroom")
+                avatar = user_info.avatar_url or ""
+                if is_placeholder_avatar(avatar):
+                    avatar = ""
                 if existing is None:
                     contact = {
                         "name": user_info.name,
@@ -395,7 +399,7 @@ class ContactManager:
                         "alias": getattr(user_info, "remark", "") or "",
                         "nickname": getattr(user_info, "nickname", "") or "",
                         "labelIds": getattr(user_info, "label_ids", "") or "",
-                        "avatarLink": user_info.avatar_url or "",
+                        "avatarLink": avatar,
                     }
                     self.contacts.append(contact)
                     self.wxid_to_contact[wxid] = contact
@@ -406,8 +410,8 @@ class ContactManager:
                     existing["alias"] = getattr(user_info, "remark", "") or existing.get("alias") or ""
                     existing["nickname"] = getattr(user_info, "nickname", "") or existing.get("nickname") or ""
                     existing["labelIds"] = getattr(user_info, "label_ids", "") or existing.get("labelIds") or ""
-                    if user_info.avatar_url:
-                        existing["avatarLink"] = user_info.avatar_url
+                    if avatar:
+                        existing["avatarLink"] = avatar
             if batch_index < len(batches) - 1:
                 await asyncio.sleep(0.2)
         await self._save_contacts()
@@ -415,7 +419,8 @@ class ContactManager:
             "ok": True,
             "added": added,
             "total": len(self.contacts),
-            "message": f"已同步 {len(self.contacts)} 个联系人，新增 {added} 个",
+            "gh": len(gh_contacts or []),
+            "message": f"已同步 {len(self.contacts)} 个联系人（含公众号 {len(gh_contacts or [])}），新增 {added} 个",
         }
 
     async def update_contacts_and_sync_to_json(self, chat_id: int = 0):

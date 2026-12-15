@@ -204,11 +204,17 @@ async def admin_contacts(request):
     page = _page(request)
     size = _size(request)
     start = (page - 1) * size
+    items = []
+    for contact in contacts[start:start + size]:
+        item = dict(contact)
+        wxid = item.get("wxId") or ""
+        item["avatar"] = _contact_avatar(wxid)
+        items.append(item)
     return _json({
         "total": len(contacts),
         "page": page,
         "size": size,
-        "items": contacts[start:start + size],
+        "items": items,
     })
 
 
@@ -246,16 +252,27 @@ async def admin_groups(request):
             "groupName": group_name,
             "customName": custom_name,
             "count": len(members) if isinstance(members, list) else 0,
+            "avatar": _contact_avatar(chatroom_id),
         })
     rows.sort(key=lambda item: (item["customName"] or item["groupName"] or item["id"]).lower())
     page = _page(request)
     size = _size(request)
     start = (page - 1) * size
+    page_rows = rows[start:start + size]
+    # 本页缺群头像时补几个
+    budget = 5
+    for row in page_rows:
+        if budget <= 0 or row.get("avatar"):
+            continue
+        refreshed = await contact_manager.refresh_placeholder_contact(row["id"])
+        budget -= 1
+        if refreshed:
+            row["avatar"] = _contact_avatar(row["id"])
     return _json({
         "total": len(rows),
         "page": page,
         "size": size,
-        "items": rows[start:start + size],
+        "items": page_rows,
     })
 
 
@@ -323,37 +340,71 @@ async def admin_conversations(request):
     await contact_manager.load_contacts()
     rows = message_store.list_peers(kind, config.cfg.service.wxid)
     profiles = load_profiles()
-    # 列表里占位名主动补资料，单次请求最多刷新几个，避免拖慢
+    # 占位名/缺头像主动补资料（含公众号 gh_、群头像），单次最多几个
     refresh_budget = 5
     for row in rows:
+        peer = row["peer"]
         if kind == "group":
-            profile = profiles.get(row["peer"]) or {}
+            profile = profiles.get(peer) or {}
             row["groupName"] = profile.get("group_name") or row.get("contact_name") or ""
             row["customName"] = profile.get("custom_name") or ""
-            row["title"] = row["customName"] or row["groupName"] or row["peer"]
+            row["title"] = row["customName"] or row["groupName"] or peer
         else:
-            contact = contact_manager.wxid_to_contact.get(row["peer"]) or {}
-            title = contact.get("name") or row.get("contact_name") or row["peer"]
-            if refresh_budget > 0 and is_placeholder_name(title, row["peer"]):
-                refreshed = await contact_manager.refresh_placeholder_contact(row["peer"])
-                refresh_budget -= 1
-                if refreshed and refreshed.get("name"):
-                    title = refreshed["name"]
-                    contact = refreshed
+            contact = contact_manager.wxid_to_contact.get(peer) or {}
+            title = contact.get("name") or row.get("contact_name") or peer
             row["title"] = title
             row["groupName"] = ""
             row["customName"] = ""
-        row["avatar"] = _contact_avatar(row["peer"])
+
+        avatar = _contact_avatar(peer)
+        need = (not avatar) or (
+            kind != "group" and is_placeholder_name(row.get("title") or "", peer)
+        )
+        if refresh_budget > 0 and need:
+            refreshed = await contact_manager.refresh_placeholder_contact(peer)
+            refresh_budget -= 1
+            if refreshed:
+                if kind != "group" and refreshed.get("name"):
+                    row["title"] = refreshed["name"]
+                avatar = _contact_avatar(peer)
+        row["avatar"] = avatar
     return _json(rows)
 
 
 async def admin_group_members(request):
     chatroom_id = request.query.get("id") or ""
     members = group_manager.get_all_members(chatroom_id)
+    # 缺头像时刷一次群成员详情
+    if chatroom_id and (
+        not members or any(not (m.get("avatar") or "") for m in (members[:5] or []))
+    ):
+        try:
+            await group_manager.update_group_member(chatroom_id)
+            members = group_manager.get_all_members(chatroom_id)
+            dirty = False
+            for m in members:
+                if contact_manager.apply_avatar_hint(
+                    m.get("username") or "",
+                    m.get("avatar") or "",
+                    m.get("displayname") or m.get("nickname") or "",
+                ):
+                    dirty = True
+            if dirty:
+                await contact_manager._save_contacts()
+        except Exception as e:
+            from loguru import logger
+            logger.warning(f"群成员头像同步跳过 id={chatroom_id}: {e}")
+
+    items = []
+    for m in members:
+        item = dict(m)
+        username = item.get("username") or ""
+        item["avatar"] = _contact_avatar(username, chatroom_id)
+        items.append(item)
     return _json({
         "id": chatroom_id,
-        "total": len(members),
-        "items": members,
+        "total": len(items),
+        "items": items,
     })
 
 

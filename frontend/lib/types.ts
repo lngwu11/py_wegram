@@ -67,6 +67,7 @@ export type Contact = {
   alias?: string;
   nickname?: string;
   labelIds?: string;
+  avatar?: string;
 };
 
 export type GroupRow = {
@@ -74,6 +75,7 @@ export type GroupRow = {
   groupName: string;
   customName: string;
   count: number;
+  avatar?: string;
 };
 
 export type PluginItem = {

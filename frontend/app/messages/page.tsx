@@ -301,11 +301,8 @@ function MessagesInner() {
                 onClick={() => openConversation(item.peer)}
                 className={`flex w-full items-start gap-3 border-b border-line px-3 py-2.5 text-left ${item.peer === peer ? "bg-moss" : ""}`}
               >
-                <span className="relative mt-0.5 shrink-0">
+                <span className="mt-0.5 shrink-0">
                   <Avatar src={item.avatar} label={item.title || item.peer} size={40} />
-                  {unread > 0 && (
-                    <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-clay ring-2 ring-card" />
-                  )}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
@@ -316,7 +313,7 @@ function MessagesInner() {
                     <span className="block truncate text-xs text-muted">{item.groupName}</span>
                   )}
                   <span className="mt-0.5 block truncate text-xs text-muted">{item.text}</span>
-                  <span className="text-[11px] text-muted">{timeText(item.create_time)} · {item.total} 条</span>
+                  <span className="text-[11px] text-muted">{timeText(item.create_time)}</span>
                 </span>
               </button>
             );
