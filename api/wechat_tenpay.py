@@ -140,30 +140,107 @@ async def _get_encrypt(wxid: str) -> Dict[str, str]:
             (resp.get("Message") if isinstance(resp, dict) else None) or "获取加密信息失败"
         )
     data = resp.get("Data") or {}
-    return {
+    enc = {
         "Encrypt_key": data.get("Encrypt_Key") or data.get("Encrypt_key") or "",
         "Encrypt_userinfo": data.get("Encrypt_Userinfo") or data.get("Encrypt_userinfo") or "",
     }
+    if not enc["Encrypt_key"] or not enc["Encrypt_userinfo"]:
+        raise RuntimeError("加密信息字段为空")
+    return enc
+
+
+def _normalize_hongbao_xml(xml: str) -> str:
+    """群消息 Content 可能带 sender:\\n<xml>。"""
+    if isinstance(xml, str) and ":\n" in xml and "<msg" in xml:
+        return xml.split("\n", 1)[1]
+    return xml
+
+
+async def _auto_hong_bao_direct(send_username: str, xml: str, reason: str = "") -> Dict[str, Any]:
+    """最初逻辑：一站式 AutoHongBao，作为可控流程失败时的兜底。"""
+    logger.warning(f"QHB ==> 兜底 AutoHongBao reason={reason or 'unknown'}")
+    body = {
+        "Wxid": config.WXID,
+        "Xml": xml,
+        "SendUserName": send_username,
+    }
+    try:
+        result = await wechat_api("AUTO_HONGBAO", body)
+    except Exception as e:
+        logger.error(f"QHB ==> 兜底 AutoHongBao 异常: {e}")
+        return _result("failed", f"兜底拆包异常: {e}")
+
+    logger.debug(f"QHB ==> 兜底结果: {result}")
+    if not isinstance(result, dict):
+        return _result("failed", f"兜底拆包无响应({reason})")
+
+    data = result.get("Data")
+    opened = {}
+    if isinstance(data, dict):
+        opened = _decode_ret_text(data) or data
+        # AutoHongBao 成功时 Data 往往已是业务 JSON（含 amount）
+        if "amount" not in opened and "totalAmount" not in opened:
+            opened = {**opened, **_decode_ret_text(data)}
+
+    err = _hongbao_error(result, opened if isinstance(opened, dict) else {})
+    if err and not (isinstance(opened, dict) and opened.get("amount") is not None):
+        return _result("failed", f"兜底拆包失败: {err}", raw=result)
+
+    if not isinstance(opened, dict) or not opened:
+        return _result(
+            "failed",
+            f"兜底拆包无业务数据({result.get('Message') or reason})",
+            raw=result,
+        )
+
+    try:
+        amount = int(opened.get("amount") or 0)
+        total_amount = int(opened.get("totalAmount") or 0)
+        rec_num = int(opened.get("recNum") or 0)
+        total_num = int(opened.get("totalNum") or 0)
+    except (TypeError, ValueError):
+        amount = total_amount = rec_num = total_num = 0
+
+    retcode = opened.get("retcode")
+    if retcode not in (None, 0, "0"):
+        return _result(
+            "failed",
+            opened.get("retmsg") or opened.get("statusMess") or f"retcode={retcode}",
+            raw=opened,
+        )
+
+    # 业务上已领完/不可领，也算 skipped，避免当成成功
+    status_mess = str(opened.get("statusMess") or "")
+    if amount <= 0 and any(k in status_mess for k in ("领完", "过期", "手慢", "已领取")):
+        return _result("skipped", status_mess or "不可领取", raw=opened)
+
+    return _result(
+        "ok",
+        "成功(兜底)",
+        amount=amount,
+        total_amount=total_amount,
+        rec_num=rec_num,
+        total_num=total_num,
+        raw=opened,
+    )
 
 
 async def auto_hong_bao(send_username: str, xml: str) -> Dict[str, Any]:
     """
     可控抢红包：Receive → 过滤专属/不可领 → Qrydetail(remain) → Open。
+    获取加密信息失败、封面/拆包接口异常时，兜底走最初的 AutoHongBao。
     返回 status: ok | skipped | failed
     """
     wxid = config.WXID
-    # 群消息 Content 可能带 "wxid:\\n<xml>"，拆包 XML 用原始串；接口侧 Go 会 Unmarshal
-    body_xml = xml
-    if isinstance(xml, str) and ":\n" in xml and "<msg" in xml:
-        body_xml = xml.split("\n", 1)[1]
+    body_xml = _normalize_hongbao_xml(xml or "")
 
     logger.debug(f"QHB ==> 开始 send={send_username}")
 
     try:
         enc = await _get_encrypt(wxid)
     except Exception as e:
-        logger.error(f"QHB ==> 加密信息失败: {e}")
-        return _result("failed", str(e))
+        logger.error(f"QHB ==> 加密信息失败，改兜底: {e}")
+        return await _auto_hong_bao_direct(send_username, body_xml, reason=str(e))
 
     # 1) 打开封面
     receive_body = {
@@ -175,13 +252,17 @@ async def auto_hong_bao(send_username: str, xml: str) -> Dict[str, Any]:
     receive_resp = await wechat_api("RECEIVE_WXHB", receive_body)
     logger.debug(f"QHB ==> receive: {receive_resp}")
     if not isinstance(receive_resp, dict):
-        return _result("failed", "receivewxhb 无响应")
+        return await _auto_hong_bao_direct(send_username, body_xml, reason="receivewxhb 无响应")
 
     receive_outer = receive_resp.get("Data") if isinstance(receive_resp.get("Data"), dict) else {}
     cover = _decode_ret_text(receive_outer) or _decode_ret_text(receive_resp.get("Data"))
     err = _hongbao_error(receive_resp, {**receive_outer, **cover})
     if err and not cover.get("timingIdentifier"):
-        return _result("failed", err, raw=receive_resp)
+        # 业务明确不可领时不要兜底硬拆；接口/加密类失败才兜底
+        if any(k in err for k in ("专属", "领完", "过期", "手慢", "已领取", "指定")):
+            return _result("failed", err, raw=receive_resp)
+        logger.error(f"QHB ==> 打开封面失败，改兜底: {err}")
+        return await _auto_hong_bao_direct(send_username, body_xml, reason=err)
 
     skip = _can_open(cover)
     if skip:
@@ -189,9 +270,12 @@ async def auto_hong_bao(send_username: str, xml: str) -> Dict[str, Any]:
 
     timing = cover.get("timingIdentifier") or ""
     if not timing:
-        return _result("failed", cover.get("statusMess") or "缺少 timingIdentifier", raw=cover)
+        logger.error("QHB ==> 缺少 timingIdentifier，改兜底")
+        return await _auto_hong_bao_direct(
+            send_username, body_xml, reason=cover.get("statusMess") or "缺少 timingIdentifier"
+        )
 
-    # 2) 拆前详情：remain
+    # 2) 拆前详情：remain（详情失败不阻断，继续拆；已抢光则跳过）
     detail_body = {
         "Wxid": wxid,
         "Xml": body_xml,
@@ -232,15 +316,20 @@ async def auto_hong_bao(send_username: str, xml: str) -> Dict[str, Any]:
     open_resp = await wechat_api("OPEN_WXHB", open_body)
     logger.debug(f"QHB ==> open: {open_resp}")
     if not isinstance(open_resp, dict):
-        return _result("failed", "openwxhb 无响应")
+        return await _auto_hong_bao_direct(send_username, body_xml, reason="openwxhb 无响应")
 
     open_outer = open_resp.get("Data") if isinstance(open_resp.get("Data"), dict) else {}
     opened = _decode_ret_text(open_outer) or _decode_ret_text(open_resp.get("Data"))
     err = _hongbao_error(open_resp, {**open_outer, **opened})
     if err:
-        return _result("failed", err, raw=open_resp)
+        if any(k in err for k in ("专属", "领完", "过期", "手慢", "已领取", "指定")):
+            return _result("failed", err, raw=open_resp)
+        logger.error(f"QHB ==> 拆包失败，改兜底: {err}")
+        return await _auto_hong_bao_direct(send_username, body_xml, reason=err)
     if not opened:
-        return _result("failed", open_resp.get("Message") or "拆红包无业务数据", raw=open_resp)
+        return await _auto_hong_bao_direct(
+            send_username, body_xml, reason=open_resp.get("Message") or "拆红包无业务数据"
+        )
 
     try:
         amount = int(opened.get("amount") or 0)
@@ -252,11 +341,11 @@ async def auto_hong_bao(send_username: str, xml: str) -> Dict[str, Any]:
 
     retcode = opened.get("retcode")
     if retcode not in (None, 0, "0"):
-        return _result(
-            "failed",
-            opened.get("retmsg") or opened.get("statusMess") or f"retcode={retcode}",
-            raw=opened,
-        )
+        msg = opened.get("retmsg") or opened.get("statusMess") or f"retcode={retcode}"
+        if any(k in str(msg) for k in ("专属", "领完", "过期", "手慢", "已领取", "指定")):
+            return _result("failed", msg, raw=opened)
+        logger.error(f"QHB ==> 拆包 retcode 异常，改兜底: {msg}")
+        return await _auto_hong_bao_direct(send_username, body_xml, reason=msg)
 
     return _result(
         "ok",
