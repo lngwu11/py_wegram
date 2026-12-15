@@ -1,12 +1,28 @@
 import asyncio
 import json
 import os
+import time
 from typing import Dict, Optional
 
 from loguru import logger
 
 from admin.db import import_json_once, load_contacts, replace_contacts
 from api import wechat_contacts
+
+# 占位名刷新冷却，避免同一 wxid 被列表/消息反复打爆 USER_INFO
+_PLACEHOLDER_REFRESH_COOLDOWN = 600
+_last_placeholder_refresh: Dict[str, float] = {}
+
+
+def is_placeholder_name(name: str, wxid: str = "") -> bool:
+    text = (name or "").strip()
+    if not text:
+        return True
+    if text.startswith("微信_") or text.startswith("企微_"):
+        return True
+    if wxid and text in (wxid, f"微信_{wxid}", f"企微_{wxid}"):
+        return True
+    return False
 
 
 # 异步版本的ContactManager类
@@ -181,6 +197,80 @@ class ContactManager:
         await self.load_contacts()
         contact = self.wxid_to_contact.get(wxid)
         return contact
+
+    async def refresh_placeholder_contact(self, wxid: str, force: bool = False) -> Optional[Dict]:
+        """占位昵称（微信_xxx）时向 wechat861 查一次资料并写回本地。"""
+        wxid = (wxid or "").strip()
+        if not wxid or wxid in ("filehelper", "notifymessage", "notification_messages", "service_notification"):
+            return await self.get_contact(wxid) if wxid else None
+
+        await self.load_contacts()
+        existing = self.wxid_to_contact.get(wxid)
+        current_name = (existing or {}).get("name") or ""
+        if existing and not is_placeholder_name(current_name, wxid) and not force:
+            return existing
+
+        now = time.time()
+        last = _last_placeholder_refresh.get(wxid, 0)
+        if not force and now - last < _PLACEHOLDER_REFRESH_COOLDOWN:
+            return existing
+        _last_placeholder_refresh[wxid] = now
+
+        try:
+            user_info = await wechat_contacts.get_user_info(wxid)
+        except Exception as e:
+            logger.warning(f"占位联系人刷新失败 wxid={wxid}: {e}")
+            return existing
+        if not user_info:
+            return existing
+
+        new_name = (user_info.name or "").strip()
+        remark = getattr(user_info, "remark", "") or ""
+        nickname = getattr(user_info, "nickname", "") or ""
+        label_ids = getattr(user_info, "label_ids", "") or ""
+        avatar = user_info.avatar_url or ""
+        is_group = wxid.endswith("@chatroom")
+
+        # 仍是占位则保留原名（若有），但仍补头像等字段
+        if is_placeholder_name(new_name, wxid):
+            new_name = current_name if current_name and not is_placeholder_name(current_name, wxid) else (new_name or current_name or f"微信_{wxid}")
+
+        if existing is None:
+            contact = {
+                "name": new_name or f"微信_{wxid}",
+                "wxId": wxid,
+                "chatId": -9999999999,
+                "isGroup": is_group,
+                "isReceive": True,
+                "alias": remark,
+                "nickname": nickname,
+                "labelIds": label_ids,
+                "avatarLink": avatar,
+            }
+            self.contacts.append(contact)
+            self.wxid_to_contact[wxid] = contact
+            existing = contact
+            logger.info(f"占位联系人已补建 wxid={wxid} name={contact['name']}")
+        else:
+            if new_name and not is_placeholder_name(new_name, wxid):
+                existing["name"] = new_name
+            if remark:
+                existing["alias"] = remark
+            if nickname:
+                existing["nickname"] = nickname
+            if label_ids:
+                existing["labelIds"] = label_ids
+            if avatar:
+                existing["avatarLink"] = avatar
+            existing["isGroup"] = is_group
+            if not is_placeholder_name(existing.get("name") or "", wxid):
+                logger.info(f"占位联系人已更新 wxid={wxid} name={existing.get('name')}")
+
+        try:
+            await self._save_contacts()
+        except Exception as e:
+            logger.error(f"占位联系人写库失败 wxid={wxid}: {e}")
+        return existing
 
     async def get_wxid_by_chatid(self, chat_id):
         """异步通过chatId获取wxId"""

@@ -298,12 +298,16 @@ def _contact_avatar(wxid: str) -> str:
 
 
 async def admin_conversations(request):
+    from utils.contact_manager import is_placeholder_name
+
     kind = request.query.get("kind") or "group"
     if kind not in ("group", "private", "official"):
         kind = "group"
     await contact_manager.load_contacts()
     rows = message_store.list_peers(kind, config.cfg.service.wxid)
     profiles = load_profiles()
+    # 列表里占位名主动补资料，单次请求最多刷新几个，避免拖慢
+    refresh_budget = 5
     for row in rows:
         if kind == "group":
             profile = profiles.get(row["peer"]) or {}
@@ -312,7 +316,14 @@ async def admin_conversations(request):
             row["title"] = row["customName"] or row["groupName"] or row["peer"]
         else:
             contact = contact_manager.wxid_to_contact.get(row["peer"]) or {}
-            row["title"] = contact.get("name") or row.get("contact_name") or row["peer"]
+            title = contact.get("name") or row.get("contact_name") or row["peer"]
+            if refresh_budget > 0 and is_placeholder_name(title, row["peer"]):
+                refreshed = await contact_manager.refresh_placeholder_contact(row["peer"])
+                refresh_budget -= 1
+                if refreshed and refreshed.get("name"):
+                    title = refreshed["name"]
+                    contact = refreshed
+            row["title"] = title
             row["groupName"] = ""
             row["customName"] = ""
         row["avatar"] = _contact_avatar(row["peer"])

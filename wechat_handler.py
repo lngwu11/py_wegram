@@ -131,19 +131,26 @@ def extract_message(data):
 
 async def _get_contact_info(wxid: str, content: dict, push_content: str) -> tuple:
     """获取联系人显示信息，处理特殊情况"""
+    from utils.contact_manager import is_placeholder_name
+
     # 先读取已保存的联系人
     contact_saved = await contact_manager.get_contact(wxid)
     if contact_saved:
-        contact_name = contact_saved["name"]
-        avatar_url = contact_saved["avatarLink"]
+        contact_name = contact_saved.get("name") or ""
+        avatar_url = contact_saved.get("avatarLink") or ""
     else:
-        # 异步获取联系人信息
-        user_info = await wechat_contacts.get_user_info(wxid)
-        contact_name = user_info.name
-        avatar_url = user_info.avatar_url
+        contact_name = ""
+        avatar_url = ""
+
+    # 本地没有或仍是微信_xxx：主动查 wechat861 并写回
+    if (not contact_saved) or is_placeholder_name(contact_name, wxid):
+        refreshed = await contact_manager.refresh_placeholder_contact(wxid)
+        if refreshed:
+            contact_name = refreshed.get("name") or contact_name
+            avatar_url = refreshed.get("avatarLink") or avatar_url
 
     # 从推送内容获取用户名称
-    if (contact_name.startswith('微信_') or contact_name.startswith('企微_')) and push_content:
+    if is_placeholder_name(contact_name, wxid) and push_content:
         contact_name = push_content.split(" : ")[0].split("さん")[0]
 
     # 服务通知
@@ -160,16 +167,22 @@ async def _get_contact_info(wxid: str, content: dict, push_content: str) -> tupl
 
 
 async def _get_sender_info(from_wxid: str, sender_wxid: str, contact_name: str = "") -> str:
+    from utils.contact_manager import is_placeholder_name
+
     if sender_wxid == from_wxid:  # 私聊
         sender_name = contact_name
     else:  # 群聊
         contact_saved = await contact_manager.get_contact(sender_wxid)
-        if contact_saved:
+        if contact_saved and not is_placeholder_name(contact_saved.get("name") or "", sender_wxid):
             sender_name = contact_saved["name"]
         else:
-            sender_name = await group_manager.get_display_name(from_wxid, sender_wxid)
-            if not sender_name:
-                sender_name = "未知用户"
+            refreshed = await contact_manager.refresh_placeholder_contact(sender_wxid)
+            if refreshed and not is_placeholder_name(refreshed.get("name") or "", sender_wxid):
+                sender_name = refreshed["name"]
+            else:
+                sender_name = await group_manager.get_display_name(from_wxid, sender_wxid)
+                if not sender_name:
+                    sender_name = (refreshed or contact_saved or {}).get("name") or "未知用户"
 
     return sender_name
 

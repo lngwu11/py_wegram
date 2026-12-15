@@ -42,25 +42,26 @@ function MessagesInner() {
   const client = useQueryClient();
   const [kind, setKind] = useState<ChatKind>("group");
   const [peer, setPeer] = useState("");
-  useEffect(() => {
-    const next = readSelection();
-    setKind(next.kind);
-    setPeer(next.peer);
-  }, []);
   const [live, setLive] = useState<MessageItem[]>([]);
   const [older, setOlder] = useState<MessageItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [unreadTick, setUnreadTick] = useState(0);
   const parentRef = useRef<HTMLDivElement>(null);
   const stickBottom = useRef(true);
   const peerRef = useRef(peer);
   peerRef.current = peer;
+  // 跨 tab 保留未读；仅点进会话才清零
+  const unreadMap = useRef<Record<string, number>>({});
+  const clearedPeers = useRef<Set<string>>(new Set());
+  const booted = useRef(false);
 
   const status = useQuery({ queryKey: ["status"], queryFn: () => api<StatusPayload>("/admin/api/status") });
   const peers = useQuery({
     queryKey: ["conversations", kind],
     queryFn: () => api<Conversation[]>("/admin/api/conversations?kind=" + kind),
+    staleTime: 15_000,
   });
   const thread = useQuery({
     queryKey: ["messages", peer],
@@ -68,32 +69,102 @@ function MessagesInner() {
     queryFn: () => api<{ items: MessageItem[]; hasMore: boolean }>("/admin/api/messages?peer=" + encodeURIComponent(peer) + "&size=40"),
   });
 
+  function unreadOf(id: string) {
+    void unreadTick;
+    return unreadMap.current[id] || 0;
+  }
+
+  function paintUnread() {
+    setUnreadTick((n) => n + 1);
+  }
+
+  function applyServerUnread(rows: Conversation[]) {
+    let changed = false;
+    for (const row of rows) {
+      const id = row.peer;
+      const server = row.unread || 0;
+      if (clearedPeers.current.has(id)) {
+        if (server === 0) clearedPeers.current.delete(id);
+        if (unreadMap.current[id] !== 0) {
+          unreadMap.current[id] = 0;
+          changed = true;
+        }
+        continue;
+      }
+      const local = unreadMap.current[id];
+      if (local === undefined) {
+        unreadMap.current[id] = server;
+        changed = true;
+      } else if (server > local) {
+        unreadMap.current[id] = server;
+        changed = true;
+      }
+    }
+    if (changed) paintUnread();
+  }
+
+  async function markPeerRead(target: string, listKind: ChatKind) {
+    if (!target) return;
+    clearedPeers.current.add(target);
+    unreadMap.current[target] = 0;
+    paintUnread();
+    client.setQueryData<Conversation[]>(["conversations", listKind], (old) =>
+      (old || []).map((row) => (row.peer === target ? { ...row, unread: 0 } : row))
+    );
+    try {
+      await api("/admin/api/messages/read", { method: "POST", body: JSON.stringify({ peer: target }) });
+      client.invalidateQueries({ queryKey: ["unread-total"] });
+    } catch {
+      clearedPeers.current.delete(target);
+    }
+  }
+
+  function writeUrl(nextKind: ChatKind, nextPeer: string) {
+    const query = new URLSearchParams({ kind: nextKind });
+    if (nextPeer) query.set("peer", nextPeer);
+    window.history.replaceState(null, "", "/messages/?" + query.toString());
+  }
+
+  /** 仅切换 tab：不清未读、不标已读 */
+  function switchKind(nextKind: ChatKind) {
+    if (nextKind === kind && !peer) return;
+    writeUrl(nextKind, "");
+    setKind(nextKind);
+    setPeer("");
+    setDraft("");
+  }
+
+  /** 点进会话才标已读 */
+  function openConversation(nextPeer: string) {
+    if (!nextPeer) return;
+    writeUrl(kind, nextPeer);
+    setPeer(nextPeer);
+    setDraft("");
+    void markPeerRead(nextPeer, kind);
+  }
+
+  useEffect(() => {
+    if (booted.current) return;
+    booted.current = true;
+    const next = readSelection();
+    setKind(next.kind);
+    setPeer(next.peer);
+    // 深链带 peer 视为已打开会话
+    if (next.peer) void markPeerRead(next.peer, next.kind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (peers.data) applyServerUnread(peers.data);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peers.data]);
+
   useEffect(() => {
     setLive([]);
     setOlder([]);
     setHasMore(!!thread.data?.hasMore);
     stickBottom.current = true;
   }, [peer, thread.data]);
-
-  useEffect(() => {
-    if (!peer) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        await api("/admin/api/messages/read", { method: "POST", body: JSON.stringify({ peer }) });
-        if (cancelled) return;
-        client.setQueryData<Conversation[]>(["conversations", kind], (old) =>
-          (old || []).map((row) => (row.peer === peer ? { ...row, unread: 0 } : row))
-        );
-        client.invalidateQueries({ queryKey: ["unread-total"] });
-      } catch {
-        /* ignore */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [peer, kind, client]);
 
   useEffect(() => {
     const socket = new WebSocket(wsUrl());
@@ -111,21 +182,21 @@ function MessagesInner() {
       const isMine = !!selfWxid && author === selfWxid;
 
       if (resolved === peerRef.current) {
-        setLive((prev) => prev.some((row) => row.msg_id === item.msg_id) ? prev : [...prev, item]);
-        if (!isMine) {
-          api("/admin/api/messages/read", { method: "POST", body: JSON.stringify({ peer: resolved }) }).catch(() => undefined);
-        }
+        setLive((prev) => (prev.some((row) => row.msg_id === item.msg_id) ? prev : [...prev, item]));
+        if (!isMine) void markPeerRead(resolved, kind);
         return;
       }
 
       if (isMine) return;
 
+      clearedPeers.current.delete(resolved);
+      unreadMap.current[resolved] = (unreadMap.current[resolved] || 0) + 1;
+      paintUnread();
+
       const bump = (list: Conversation[] | undefined) => {
         if (!list) return list;
-        let found = false;
-        const next = list.map((row) => {
+        return list.map((row) => {
           if (row.peer !== resolved) return row;
-          found = true;
           return {
             ...row,
             text: item.text || row.text,
@@ -134,8 +205,6 @@ function MessagesInner() {
             unread: (row.unread || 0) + 1,
           };
         });
-        if (found) return next;
-        return list;
       };
       client.setQueryData<Conversation[]>(["conversations", "group"], bump);
       client.setQueryData<Conversation[]>(["conversations", "private"], bump);
@@ -145,7 +214,8 @@ function MessagesInner() {
       }));
     };
     return () => socket.close();
-  }, [status.data?.wxid, client]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.data?.wxid, client, kind]);
 
   const items = useMemo(() => {
     const base = [...older, ...(thread.data?.items || []), ...live];
@@ -184,15 +254,6 @@ function MessagesInner() {
     setHasMore(page.hasMore);
   }
 
-  function go(nextKind: ChatKind, nextPeer = "") {
-    const query = new URLSearchParams({ kind: nextKind });
-    if (nextPeer) query.set("peer", nextPeer);
-    window.history.replaceState(null, "", "/messages/?" + query.toString());
-    setKind(nextKind);
-    setPeer(nextPeer);
-    setDraft("");
-  }
-
   async function sendReply(event: FormEvent) {
     event.preventDefault();
     const text = draft.trim();
@@ -225,38 +286,41 @@ function MessagesInner() {
     <div className="flex h-full min-h-0 flex-col">
       <div className="mb-2 shrink-0">
         <div className="inline-flex rounded-lg border border-line bg-card p-0.5 text-sm">
-          <button className={`rounded-md px-3 py-1 ${kind === "group" ? "bg-pine text-white" : ""}`} onClick={() => go("group")}>群消息</button>
-          <button className={`rounded-md px-3 py-1 ${kind === "private" ? "bg-pine text-white" : ""}`} onClick={() => go("private")}>私聊</button>
-          <button className={`rounded-md px-3 py-1 ${kind === "official" ? "bg-pine text-white" : ""}`} onClick={() => go("official")}>公众号</button>
+          <button className={`rounded-md px-3 py-1 ${kind === "group" ? "bg-pine text-white" : ""}`} onClick={() => switchKind("group")}>群消息</button>
+          <button className={`rounded-md px-3 py-1 ${kind === "private" ? "bg-pine text-white" : ""}`} onClick={() => switchKind("private")}>私聊</button>
+          <button className={`rounded-md px-3 py-1 ${kind === "official" ? "bg-pine text-white" : ""}`} onClick={() => switchKind("official")}>公众号</button>
         </div>
       </div>
       <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[280px_1fr]">
         <aside className="min-h-0 overflow-auto rounded-xl border border-line bg-card">
-          {(peers.data || []).map((item) => (
-            <button
-              key={item.peer}
-              onClick={() => go(kind, item.peer)}
-              className={`flex w-full items-start gap-3 border-b border-line px-3 py-2.5 text-left ${item.peer === peer ? "bg-moss" : ""}`}
-            >
-              <span className="relative mt-0.5 shrink-0">
-                <Avatar src={item.avatar} label={item.title || item.peer} size={40} />
-                {(item.unread || 0) > 0 && (
-                  <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-clay ring-2 ring-card" />
-                )}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2">
-                  <strong className="min-w-0 truncate text-sm">{item.title}</strong>
-                  <UnreadDot count={item.unread || 0} />
+          {(peers.data || []).map((item) => {
+            const unread = unreadOf(item.peer);
+            return (
+              <button
+                key={item.peer}
+                onClick={() => openConversation(item.peer)}
+                className={`flex w-full items-start gap-3 border-b border-line px-3 py-2.5 text-left ${item.peer === peer ? "bg-moss" : ""}`}
+              >
+                <span className="relative mt-0.5 shrink-0">
+                  <Avatar src={item.avatar} label={item.title || item.peer} size={40} />
+                  {unread > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-clay ring-2 ring-card" />
+                  )}
                 </span>
-                {kind === "group" && item.customName && item.groupName && item.customName !== item.groupName && (
-                  <span className="block truncate text-xs text-muted">{item.groupName}</span>
-                )}
-                <span className="mt-0.5 block truncate text-xs text-muted">{item.text}</span>
-                <span className="text-[11px] text-muted">{timeText(item.create_time)} · {item.total} 条</span>
-              </span>
-            </button>
-          ))}
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <strong className="min-w-0 truncate text-sm">{item.title}</strong>
+                    <UnreadDot count={unread} />
+                  </span>
+                  {kind === "group" && item.customName && item.groupName && item.customName !== item.groupName && (
+                    <span className="block truncate text-xs text-muted">{item.groupName}</span>
+                  )}
+                  <span className="mt-0.5 block truncate text-xs text-muted">{item.text}</span>
+                  <span className="text-[11px] text-muted">{timeText(item.create_time)} · {item.total} 条</span>
+                </span>
+              </button>
+            );
+          })}
           {!peers.data?.length && <p className="p-4 text-sm text-muted">还没有会话</p>}
         </aside>
         <section className="flex min-h-0 flex-col rounded-xl border border-line bg-card">
