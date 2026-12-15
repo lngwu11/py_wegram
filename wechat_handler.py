@@ -142,9 +142,16 @@ async def _get_contact_info(wxid: str, content: dict, push_content: str) -> tupl
         contact_name = ""
         avatar_url = ""
 
-    # 本地没有或仍是微信_xxx：主动查 wechat861 并写回
-    if (not contact_saved) or is_placeholder_name(contact_name, wxid):
-        refreshed = await contact_manager.refresh_placeholder_contact(wxid)
+    # 本地没有、仍是微信_/企微_、或无真实头像：主动查 wechat861 并写回
+    from api.wechat_contacts import is_placeholder_avatar
+    need_refresh = (
+        (not contact_saved)
+        or is_placeholder_name(contact_name, wxid)
+        or is_placeholder_avatar(avatar_url)
+    )
+    if need_refresh:
+        room = wxid if wxid.endswith("@chatroom") else ""
+        refreshed = await contact_manager.refresh_placeholder_contact(wxid, chatroom=room)
         if refreshed:
             contact_name = refreshed.get("name") or contact_name
             avatar_url = refreshed.get("avatarLink") or avatar_url
@@ -172,11 +179,20 @@ async def _get_sender_info(from_wxid: str, sender_wxid: str, contact_name: str =
     if sender_wxid == from_wxid:  # 私聊
         sender_name = contact_name
     else:  # 群聊
+        from api.wechat_contacts import is_placeholder_avatar
+
         contact_saved = await contact_manager.get_contact(sender_wxid)
-        if contact_saved and not is_placeholder_name(contact_saved.get("name") or "", sender_wxid):
+        saved_name = (contact_saved or {}).get("name") or ""
+        saved_avatar = (contact_saved or {}).get("avatarLink") or ""
+        if (
+            contact_saved
+            and not is_placeholder_name(saved_name, sender_wxid)
+            and not is_placeholder_avatar(saved_avatar)
+        ):
             sender_name = contact_saved["name"]
         else:
-            refreshed = await contact_manager.refresh_placeholder_contact(sender_wxid)
+            room = from_wxid if str(from_wxid).endswith("@chatroom") else ""
+            refreshed = await contact_manager.refresh_placeholder_contact(sender_wxid, chatroom=room)
             if refreshed and not is_placeholder_name(refreshed.get("name") or "", sender_wxid):
                 sender_name = refreshed["name"]
             else:

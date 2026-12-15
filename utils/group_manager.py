@@ -59,19 +59,32 @@ class GroupMemberManager:
             return False
 
     def extract_members(self, response: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
-        """提取API响应"""
+        """提取API响应（含成员头像 URL）"""
         data = response["Data"]
-        chatroom_name = data.get("ChatroomUserName", "")
-        members_data = data.get("NewChatroomData", {}).get("ChatRoomMember")
+        chatroom_name = data.get("ChatroomUserName") or data.get("chatroomUserName") or ""
+        new_data = data.get("NewChatroomData") or data.get("newChatroomData") or {}
+        members_data = new_data.get("ChatRoomMember") or new_data.get("chatRoomMember") or []
 
         members = []
-        for member in members_data:
-            if member:
-                members.append({
-                    "username": member.get("UserName", ""),
-                    "nickname": member.get("NickName", ""),
-                    "displayname": member.get("DisplayName", "")
-                })
+        for member in members_data or []:
+            if not member:
+                continue
+            username = member.get("UserName") or member.get("userName") or ""
+            nickname = member.get("NickName") or member.get("nickName") or ""
+            displayname = member.get("DisplayName") or member.get("displayName") or ""
+            avatar = (
+                member.get("BigHeadImgUrl")
+                or member.get("bigHeadImgUrl")
+                or member.get("SmallHeadImgUrl")
+                or member.get("smallHeadImgUrl")
+                or ""
+            )
+            members.append({
+                "username": username,
+                "nickname": nickname,
+                "displayname": displayname,
+                "avatar": avatar,
+            })
 
         return {chatroom_name: members}
 
@@ -163,6 +176,27 @@ class GroupMemberManager:
     def get_all_members(self, chatroom_id: str) -> List[Dict[str, str]]:
         """获取指定群的所有成员"""
         return self.data.get(chatroom_id, [])
+
+    def get_member_avatar(self, chatroom_id: str, username: str) -> str:
+        """取某群内成员头像 URL（本地缓存的 GROUP_MEMBER 结果）。"""
+        if not chatroom_id or not username:
+            return ""
+        for member in self.data.get(chatroom_id) or []:
+            if member.get("username") == username:
+                return (member.get("avatar") or "").strip()
+        return ""
+
+    def find_member_avatar(self, username: str) -> str:
+        """跨群查找成员头像（取第一个非空）。"""
+        if not username:
+            return ""
+        for members in self.data.values():
+            for member in members:
+                if member.get("username") == username:
+                    avatar = (member.get("avatar") or "").strip()
+                    if avatar:
+                        return avatar
+        return ""
 
     def search_user_across_groups(self, username: str) -> Dict[str, str]:
         """跨群查询用户，返回用户在各个群中的显示名"""

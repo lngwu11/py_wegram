@@ -127,14 +127,26 @@ async def archive_incoming(
     try:
         from admin import avatar_cache
         from utils.contact_manager import contact_manager
+        from utils.group_manager import group_manager
         sender = item.get("sender_wxid") or ""
+        room = from_wxid if str(from_wxid).endswith("@chatroom") else ""
         contact = contact_manager.wxid_to_contact.get(sender) or {}
-        remote = contact.get("avatarLink") or ""
+        remote = str(contact.get("avatarLink") or "").strip()
+        if not remote and room:
+            remote = group_manager.get_member_avatar(room, sender) or group_manager.find_member_avatar(sender)
+            if remote:
+                contact_manager.apply_avatar_hint(sender, remote, item.get("sender_name") or "")
         if sender and remote:
             avatar_cache.schedule_refresh(sender, remote)
             item["avatar"] = avatar_cache.public_url(sender)
         else:
             item["avatar"] = ""
+            # 后台补一次资料，下一条/刷新即可有头像（企微带上群 ID）
+            if sender:
+                import asyncio
+                asyncio.create_task(
+                    contact_manager.refresh_placeholder_contact(sender, chatroom=room or "")
+                )
     except Exception:
         item["avatar"] = ""
     await hub.publish({"event": "message", "item": item})

@@ -284,11 +284,28 @@ async def admin_group_profile(request):
     return _json({"ok": True})
 
 
-def _contact_avatar(wxid: str) -> str:
+def _resolve_avatar_remote(wxid: str, chatroom_id: str = "") -> str:
+    """优先通讯录头像，其次该群/跨群成员缓存里的头像。"""
+    from api.wechat_contacts import is_placeholder_avatar
+
     if not wxid:
         return ""
     contact = contact_manager.wxid_to_contact.get(wxid) or {}
-    remote = str(contact.get("avatarLink") or "")
+    remote = str(contact.get("avatarLink") or "").strip()
+    if remote and not is_placeholder_avatar(remote):
+        return remote
+    if chatroom_id and chatroom_id.endswith("@chatroom"):
+        remote = group_manager.get_member_avatar(chatroom_id, wxid)
+        if remote and not is_placeholder_avatar(remote):
+            return remote
+    remote = group_manager.find_member_avatar(wxid) or ""
+    if remote and not is_placeholder_avatar(remote):
+        return remote
+    return ""
+
+
+def _contact_avatar(wxid: str, chatroom_id: str = "") -> str:
+    remote = _resolve_avatar_remote(wxid, chatroom_id)
     if not remote:
         return ""
     from admin import avatar_cache
@@ -340,10 +357,42 @@ async def admin_group_members(request):
     })
 
 
-def _enrich_message_avatars(items: list) -> list:
+async def _enrich_message_avatars(items: list, peer: str = "") -> list:
+    """补消息发送者头像：群成员缓存 → 缺则向 wechat861 拉一次写通讯录。"""
+    chatroom_id = peer if peer.endswith("@chatroom") else ""
+    missing = []
+    seen = set()
+    hint_dirty = False
     for item in items:
         sender = item.get("sender_wxid") or ""
-        item["avatar"] = _contact_avatar(sender)
+        remote = _resolve_avatar_remote(sender, chatroom_id)
+        if remote:
+            # 群成员头像写进通讯录，方便 /admin/avatar 命中
+            name = item.get("sender_name") or ""
+            if contact_manager.apply_avatar_hint(sender, remote, name):
+                hint_dirty = True
+            item["avatar"] = _contact_avatar(sender, chatroom_id)
+            continue
+        item["avatar"] = ""
+        if sender and sender not in seen:
+            seen.add(sender)
+            missing.append(sender)
+
+    # 单页最多补几个，避免打开会话卡死（企微带上 chatroom 更容易出头像）
+    budget = 8
+    for wxid in missing[:budget]:
+        await contact_manager.refresh_placeholder_contact(wxid, chatroom=chatroom_id)
+    if hint_dirty:
+        try:
+            await contact_manager._save_contacts()
+        except Exception:
+            pass
+
+    for item in items:
+        if item.get("avatar"):
+            continue
+        sender = item.get("sender_wxid") or ""
+        item["avatar"] = _contact_avatar(sender, chatroom_id)
     return items
 
 
@@ -358,13 +407,31 @@ async def admin_messages(request):
             before_time = 0
         before_id = (request.query.get("before_id") or "").strip()
         page = message_store.list_for_peer(peer, _size(request, default=40), before_time, before_id)
-        page["items"] = _enrich_message_avatars(page.get("items") or [])
+        # 群会话且本地无成员头像时，先刷一次 GROUP_MEMBER（含 BigHeadImgUrl）
+        if peer.endswith("@chatroom"):
+            members = group_manager.get_all_members(peer)
+            need_members = (not members) or any(not (m.get("avatar") or "") for m in members[:3])
+            if need_members:
+                try:
+                    await group_manager.update_group_member(peer)
+                    # 把群成员头像灌进通讯录
+                    for m in group_manager.get_all_members(peer):
+                        contact_manager.apply_avatar_hint(
+                            m.get("username") or "",
+                            m.get("avatar") or "",
+                            m.get("displayname") or m.get("nickname") or "",
+                        )
+                    await contact_manager._save_contacts()
+                except Exception as e:
+                    from loguru import logger
+                    logger.warning(f"群成员头像同步跳过 peer={peer}: {e}")
+        page["items"] = await _enrich_message_avatars(page.get("items") or [], peer)
         return _json({"peer": peer, **page})
     page = _page(request)
     size = _size(request)
     keyword = (request.query.get("q") or "").strip()
     result = message_store.list_messages(page, size, keyword)
-    result["items"] = _enrich_message_avatars(result.get("items") or [])
+    result["items"] = await _enrich_message_avatars(result.get("items") or [])
     return _json(result)
 
 
@@ -791,8 +858,12 @@ async def admin_avatar(request):
     if not wxid or "/" in wxid or "\\" in wxid:
         return _json({"ok": False, "message": "无效 wxid"}, status=400)
     await contact_manager.load_contacts()
-    contact = contact_manager.wxid_to_contact.get(wxid) or {}
-    remote = str(contact.get("avatarLink") or "")
+    remote = _resolve_avatar_remote(wxid)
+    if remote and contact_manager.apply_avatar_hint(wxid, remote):
+        try:
+            await contact_manager._save_contacts()
+        except Exception:
+            pass
     hit = await avatar_cache.get_file(wxid, remote)
     if not hit:
         return _json({"ok": False, "message": "头像不存在"}, status=404)

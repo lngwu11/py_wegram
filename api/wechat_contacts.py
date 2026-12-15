@@ -1,7 +1,12 @@
+from typing import Optional
+
 from loguru import logger
 
 import config
 from api.wechat_api import wechat_api
+
+# 历史占位图：曾对 @openim 直接返回这张图，不算真实头像
+_QYWX_PLACEHOLDER_MARKERS = ("qywx.jpg", "wechat2tg")
 
 
 # 获取用户信息
@@ -14,22 +19,102 @@ class UserInfo:
         self.label_ids = label_ids or ""
 
 
+def is_placeholder_avatar(url: str) -> bool:
+    text = (url or "").strip().lower()
+    if not text:
+        return True
+    return any(m in text for m in _QYWX_PLACEHOLDER_MARKERS)
+
+
+def _text_field(value) -> str:
+    if isinstance(value, dict):
+        return value.get("string") or value.get("String") or ""
+    if isinstance(value, str):
+        return value
+    return ""
+
+
 def _contact_fields(contact: dict, fallback: str = "") -> UserInfo:
-    remark = (contact.get("Remark") or {}).get("string") if isinstance(contact.get("Remark"), dict) else (contact.get("Remark") or "")
-    nickname = (contact.get("NickName") or {}).get("string") if isinstance(contact.get("NickName"), dict) else (contact.get("NickName") or "")
-    remark = remark or ""
-    nickname = nickname or ""
+    remark = _text_field(contact.get("Remark"))
+    nickname = _text_field(contact.get("NickName"))
     label_ids = contact.get("LabelIDList") or contact.get("LabelIdList") or ""
     if isinstance(label_ids, list):
         label_ids = ",".join(str(x) for x in label_ids if str(x))
     else:
         label_ids = str(label_ids or "")
     name = remark or nickname or fallback
-    avatar_url = contact.get("BigHeadImgUrl") or contact.get("SmallHeadImgUrl") or ""
+    avatar_url = (
+        contact.get("BigHeadImgUrl")
+        or contact.get("bigHeadImgUrl")
+        or contact.get("SmallHeadImgUrl")
+        or contact.get("smallHeadImgUrl")
+        or ""
+    )
     return UserInfo(name, avatar_url, remark=remark, nickname=nickname, label_ids=label_ids)
 
 
-async def get_user_info(towxids):
+def _openim_fallback_name(wxid: str) -> str:
+    if wxid.endswith("@openim"):
+        return f"企微_{wxid[:-8]}"
+    return f"企微_{wxid}"
+
+
+async def _search_openim_contact(wxid: str) -> Optional[UserInfo]:
+    """企微：SearchQWContact 拿昵称/头像。"""
+    try:
+        result = await wechat_api("WECOM_SEARCH", {
+            "Wxid": config.WXID,
+            "Username": wxid,
+        })
+    except Exception as e:
+        logger.warning(f"企微搜索失败 wxid={wxid}: {e}")
+        return None
+    if not isinstance(result, dict) or not result.get("Success"):
+        return None
+    data = result.get("Data") or {}
+    info = data.get("info") or data.get("Info") or {}
+    if not isinstance(info, dict) or not info:
+        return None
+    nickname = (
+        info.get("Nickname")
+        or info.get("nickname")
+        or info.get("NickName")
+        or ""
+    )
+    avatar = (
+        info.get("Highpxpic")
+        or info.get("highpxpic")
+        or info.get("Pic")
+        or info.get("pic")
+        or info.get("BigHeadimg")
+        or info.get("bigHeadimg")
+        or info.get("SmallHeadimg")
+        or info.get("smallHeadimg")
+        or ""
+    )
+    name = nickname or _openim_fallback_name(wxid)
+    if not avatar and not nickname:
+        return None
+    return UserInfo(name, avatar, nickname=nickname or name)
+
+
+async def _get_contract_detail(towxids_str: str, chatroom: str = ""):
+    body = {
+        "Wxid": config.WXID,
+        "ChatRoom": chatroom or "",
+        "Towxids": towxids_str,
+    }
+    result = await wechat_api("USER_INFO", body)
+    if not isinstance(result, dict) or not result.get("Success"):
+        error_msg = result.get("Message", "未知错误") if isinstance(result, dict) else "wechat861 无响应"
+        logger.error(f"API请求失败: {error_msg}")
+        return None
+    data = result.get("Data") or {}
+    return data.get("ContactList") or data.get("contactList") or []
+
+
+async def get_user_info(towxids, chatroom: str = ""):
+    """查联系人资料。chatroom 有助于群内 @openim 成员出头像。"""
     # 处理输入参数：如果是列表则用逗号连接，如果是字符串则直接使用
     if isinstance(towxids, list):
         if not towxids:  # 空列表检查
@@ -38,52 +123,75 @@ async def get_user_info(towxids):
         towxids_str = ','.join(towxids)
         is_batch = True
     else:
-        # 企业微信用户无信息，跳过调用API
-        if towxids.endswith('@openim'):
-            qwid = towxids[:-8]
-            return UserInfo(f'企微_{qwid}', 'https://raw.githubusercontent.com/finalpi/wechat2tg/refs/heads/wx2tg-v3/qywx.jpg')
-
         wxid_list = [towxids]
         towxids_str = towxids
         is_batch = False
 
-    # 构建请求体
-    body = {
-        "Wxid": config.WXID,
-        "ChatRoom": "",
-        "Towxids": towxids_str
-    }
-
-    # logger.debug(f"==> body: {body}")
-
-    # 发送请求
-    result = await wechat_api("USER_INFO", body)
-    if not isinstance(result, dict) or not result.get("Success"):
-        error_msg = result.get("Message", "未知错误") if isinstance(result, dict) else "wechat861 无响应"
-        logger.error(f"API请求失败: {error_msg}")
+    contact_list = await _get_contract_detail(towxids_str, chatroom)
+    if contact_list is None:
         if is_batch:
-            return {wxid: None for wxid in wxid_list}
+            # 批量失败时，对企微逐个兜底搜索
+            out = {}
+            for wxid in wxid_list:
+                if str(wxid).endswith("@openim"):
+                    out[wxid] = await _search_openim_contact(wxid)
+                else:
+                    out[wxid] = None
+            return out
+        if str(towxids_str).endswith("@openim"):
+            return await _search_openim_contact(towxids_str)
         return None
 
     try:
-            contact_list = result["Data"]["ContactList"]
-            if contact_list and len(contact_list) > 0:
-                if is_batch:
-                    user_info_dict = {}
-                    for i, wxid in enumerate(wxid_list):
-                        if i < len(contact_list) and isinstance(contact_list[i], dict):
-                            user_info_dict[wxid] = _contact_fields(contact_list[i], f"微信_{wxid}")
-                        else:
-                            user_info_dict[wxid] = None
-                    return user_info_dict
-                else:
-                    contact = contact_list[0]
-                    return _contact_fields(contact, towxids_str)
+        if is_batch:
+            user_info_dict = {}
+            for i, wxid in enumerate(wxid_list):
+                info = None
+                if i < len(contact_list) and isinstance(contact_list[i], dict):
+                    fallback = _openim_fallback_name(wxid) if str(wxid).endswith("@openim") else f"微信_{wxid}"
+                    info = _contact_fields(contact_list[i], fallback)
+                    # GetContact 对企微常空头像：再用 SearchQWContact
+                    if str(wxid).endswith("@openim") and is_placeholder_avatar(info.avatar_url):
+                        searched = await _search_openim_contact(wxid)
+                        if searched:
+                            if searched.avatar_url:
+                                info.avatar_url = searched.avatar_url
+                            if searched.name and not str(info.name).startswith("企微_"):
+                                pass
+                            elif searched.name:
+                                info.name = searched.name
+                                info.nickname = searched.nickname or info.nickname
+                elif str(wxid).endswith("@openim"):
+                    info = await _search_openim_contact(wxid)
+                user_info_dict[wxid] = info
+            return user_info_dict
+
+        if contact_list and isinstance(contact_list[0], dict):
+            fallback = (
+                _openim_fallback_name(towxids_str)
+                if str(towxids_str).endswith("@openim")
+                else towxids_str
+            )
+            info = _contact_fields(contact_list[0], fallback)
+            if str(towxids_str).endswith("@openim") and is_placeholder_avatar(info.avatar_url):
+                searched = await _search_openim_contact(towxids_str)
+                if searched:
+                    if searched.avatar_url:
+                        info.avatar_url = searched.avatar_url
+                    if searched.name:
+                        info.name = searched.name
+                        info.nickname = searched.nickname or info.nickname
+            return info
+
+        if str(towxids_str).endswith("@openim"):
+            return await _search_openim_contact(towxids_str)
     except (KeyError, IndexError, TypeError) as e:
         logger.error(f"解析联系人信息时出错: {str(e)}")
 
     if is_batch:
         return {wxid: None for wxid in wxid_list}
+    if str(towxids_str).endswith("@openim"):
+        return await _search_openim_contact(towxids_str)
     return None
 
 

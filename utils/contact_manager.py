@@ -8,6 +8,7 @@ from loguru import logger
 
 from admin.db import import_json_once, load_contacts, replace_contacts
 from api import wechat_contacts
+from api.wechat_contacts import is_placeholder_avatar
 
 # 占位名刷新冷却，避免同一 wxid 被列表/消息反复打爆 USER_INFO
 _PLACEHOLDER_REFRESH_COOLDOWN = 600
@@ -198,8 +199,10 @@ class ContactManager:
         contact = self.wxid_to_contact.get(wxid)
         return contact
 
-    async def refresh_placeholder_contact(self, wxid: str, force: bool = False) -> Optional[Dict]:
-        """占位昵称（微信_xxx）时向 wechat861 查一次资料并写回本地。"""
+    async def refresh_placeholder_contact(
+        self, wxid: str, force: bool = False, chatroom: str = ""
+    ) -> Optional[Dict]:
+        """占位昵称或缺头像时向 wechat861 查一次资料并写回本地。"""
         wxid = (wxid or "").strip()
         if not wxid or wxid in ("filehelper", "notifymessage", "notification_messages", "service_notification"):
             return await self.get_contact(wxid) if wxid else None
@@ -207,7 +210,15 @@ class ContactManager:
         await self.load_contacts()
         existing = self.wxid_to_contact.get(wxid)
         current_name = (existing or {}).get("name") or ""
-        if existing and not is_placeholder_name(current_name, wxid) and not force:
+        current_avatar = (existing or {}).get("avatarLink") or ""
+        has_avatar = bool(current_avatar) and not is_placeholder_avatar(current_avatar)
+        need = (
+            force
+            or existing is None
+            or is_placeholder_name(current_name, wxid)
+            or not has_avatar
+        )
+        if not need:
             return existing
 
         now = time.time()
@@ -217,7 +228,7 @@ class ContactManager:
         _last_placeholder_refresh[wxid] = now
 
         try:
-            user_info = await wechat_contacts.get_user_info(wxid)
+            user_info = await wechat_contacts.get_user_info(wxid, chatroom=chatroom or "")
         except Exception as e:
             logger.warning(f"占位联系人刷新失败 wxid={wxid}: {e}")
             return existing
@@ -229,6 +240,8 @@ class ContactManager:
         nickname = getattr(user_info, "nickname", "") or ""
         label_ids = getattr(user_info, "label_ids", "") or ""
         avatar = user_info.avatar_url or ""
+        if is_placeholder_avatar(avatar):
+            avatar = ""
         is_group = wxid.endswith("@chatroom")
 
         # 仍是占位则保留原名（若有），但仍补头像等字段
@@ -263,14 +276,44 @@ class ContactManager:
             if avatar:
                 existing["avatarLink"] = avatar
             existing["isGroup"] = is_group
-            if not is_placeholder_name(existing.get("name") or "", wxid):
-                logger.info(f"占位联系人已更新 wxid={wxid} name={existing.get('name')}")
+            if not is_placeholder_name(existing.get("name") or "", wxid) or avatar:
+                logger.info(f"联系人资料已更新 wxid={wxid} name={existing.get('name')} avatar={'yes' if avatar else 'no'}")
 
         try:
             await self._save_contacts()
         except Exception as e:
             logger.error(f"占位联系人写库失败 wxid={wxid}: {e}")
         return existing
+
+    def apply_avatar_hint(self, wxid: str, avatar: str, name: str = "") -> bool:
+        """用已知头像 URL 补本地联系人（不打 API）。返回是否有变更。"""
+        wxid = (wxid or "").strip()
+        avatar = (avatar or "").strip()
+        if not wxid or not avatar or is_placeholder_avatar(avatar):
+            return False
+        existing = self.wxid_to_contact.get(wxid)
+        old = (existing.get("avatarLink") or "").strip() if existing else ""
+        if existing and old and not is_placeholder_avatar(old):
+            return False
+        if existing is None:
+            contact = {
+                "name": name or f"微信_{wxid}",
+                "wxId": wxid,
+                "chatId": -9999999999,
+                "isGroup": wxid.endswith("@chatroom"),
+                "isReceive": True,
+                "alias": "",
+                "nickname": name or "",
+                "labelIds": "",
+                "avatarLink": avatar,
+            }
+            self.contacts.append(contact)
+            self.wxid_to_contact[wxid] = contact
+            return True
+        existing["avatarLink"] = avatar
+        if name and is_placeholder_name(existing.get("name") or "", wxid):
+            existing["name"] = name
+        return True
 
     async def get_wxid_by_chatid(self, chat_id):
         """异步通过chatId获取wxId"""
