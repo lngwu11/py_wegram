@@ -1,8 +1,10 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-serif: "Source Serif 4", "Songti SC", "Noto Serif SC", serif;
+  --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-serif: "Songti SC", "Noto Serif SC", "Times New Roman", serif;
+  --font-plex: var(--font-sans);
+  --font-source: var(--font-serif);
   --color-ink: #17211c;
   --color-paper: #f3efe6;
   --color-card: #fffcf7;

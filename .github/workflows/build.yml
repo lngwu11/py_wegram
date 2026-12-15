@@ -41,11 +41,16 @@ jobs:
 
       - name: Build web
         working-directory: frontend
+        shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           npm install
+          if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
           npm run build
+          if ($LASTEXITCODE -ne 0) { throw "frontend build failed" }
+          if (-not (Test-Path .\out\index.html)) { throw "missing frontend/out after build" }
           if (Test-Path ..\web) { Remove-Item ..\web -Recurse -Force }
-          Copy-Item ..\frontend\out ..\web -Recurse
+          Copy-Item .\out ..\web -Recurse
 
       - name: Install dependencies
         run: |
