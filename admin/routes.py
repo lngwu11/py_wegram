@@ -38,6 +38,8 @@ def register(app: web.Application) -> None:
     app.router.add_get("/admin/api/groups/members", admin_group_members)
     app.router.add_get("/admin/api/conversations", admin_conversations)
     app.router.add_get("/admin/api/messages", admin_messages)
+    app.router.add_post("/admin/api/messages/read", admin_mark_read)
+    app.router.add_get("/admin/api/messages/unread", admin_unread_total)
     app.router.add_get("/admin/api/plugins", admin_plugins)
     app.router.add_put("/admin/api/plugins/{pid}", admin_plugin_update)
     app.router.add_post("/admin/api/login/twice", admin_login_twice)
@@ -69,6 +71,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/admin/api/sync/status", admin_sync_status)
     app.router.add_get("/admin/ws/messages", admin_message_ws)
     app.router.add_get("/admin/media/{tail:.*}", admin_media)
+    app.router.add_get(r"/admin/avatar/{wxid:.+}", admin_avatar)
     app.router.add_route("OPTIONS", "/admin/{tail:.*}", options_ok)
 
 
@@ -281,10 +284,24 @@ async def admin_group_profile(request):
     return _json({"ok": True})
 
 
+def _contact_avatar(wxid: str) -> str:
+    if not wxid:
+        return ""
+    contact = contact_manager.wxid_to_contact.get(wxid) or {}
+    remote = str(contact.get("avatarLink") or "")
+    if not remote:
+        return ""
+    from admin import avatar_cache
+    # 稳定本地地址，浏览器可长期缓存；首次请求时服务端落盘
+    avatar_cache.schedule_refresh(wxid, remote)
+    return avatar_cache.public_url(wxid)
+
+
 async def admin_conversations(request):
     kind = request.query.get("kind") or "group"
-    if kind not in ("group", "private"):
+    if kind not in ("group", "private", "official"):
         kind = "group"
+    await contact_manager.load_contacts()
     rows = message_store.list_peers(kind, config.cfg.service.wxid)
     profiles = load_profiles()
     for row in rows:
@@ -294,9 +311,11 @@ async def admin_conversations(request):
             row["customName"] = profile.get("custom_name") or ""
             row["title"] = row["customName"] or row["groupName"] or row["peer"]
         else:
-            row["title"] = row.get("contact_name") or row["peer"]
+            contact = contact_manager.wxid_to_contact.get(row["peer"]) or {}
+            row["title"] = contact.get("name") or row.get("contact_name") or row["peer"]
             row["groupName"] = ""
             row["customName"] = ""
+        row["avatar"] = _contact_avatar(row["peer"])
     return _json(rows)
 
 
@@ -310,8 +329,16 @@ async def admin_group_members(request):
     })
 
 
+def _enrich_message_avatars(items: list) -> list:
+    for item in items:
+        sender = item.get("sender_wxid") or ""
+        item["avatar"] = _contact_avatar(sender)
+    return items
+
+
 async def admin_messages(request):
     peer = (request.query.get("peer") or "").strip()
+    await contact_manager.load_contacts()
     if peer:
         before_time = 0
         try:
@@ -320,11 +347,31 @@ async def admin_messages(request):
             before_time = 0
         before_id = (request.query.get("before_id") or "").strip()
         page = message_store.list_for_peer(peer, _size(request, default=40), before_time, before_id)
+        page["items"] = _enrich_message_avatars(page.get("items") or [])
         return _json({"peer": peer, **page})
     page = _page(request)
     size = _size(request)
     keyword = (request.query.get("q") or "").strip()
-    return _json(message_store.list_messages(page, size, keyword))
+    result = message_store.list_messages(page, size, keyword)
+    result["items"] = _enrich_message_avatars(result.get("items") or [])
+    return _json(result)
+
+
+async def admin_mark_read(request):
+    body = {}
+    if request.body_exists:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+    peer = str((body or {}).get("peer") or "").strip()
+    if not peer:
+        return _json({"ok": False, "message": "缺少 peer"}, status=400)
+    return _json(message_store.mark_read(peer, config.cfg.service.wxid))
+
+
+async def admin_unread_total(_request):
+    return _json({"total": message_store.unread_total(config.cfg.service.wxid)})
 
 
 async def admin_login_twice(_request):
@@ -716,12 +763,34 @@ async def admin_media(request):
     allowed = [
         os.path.realpath(os.path.join(config.ROOT, "chat_images")),
         os.path.realpath(os.path.join(config.ROOT, "chat_videos")),
+        os.path.realpath(os.path.join(config.ROOT, "avatars")),
     ]
     if not any(full == root or full.startswith(root + os.sep) for root in allowed):
         return _json({"ok": False, "message": "路径不允许"}, status=403)
     if not os.path.isfile(full):
         return _json({"ok": False, "message": "文件不存在"}, status=404)
     return web.FileResponse(full)
+
+
+async def admin_avatar(request):
+    from admin import avatar_cache
+    from urllib.parse import unquote
+
+    wxid = unquote(request.match_info.get("wxid") or "").strip()
+    if not wxid or "/" in wxid or "\\" in wxid:
+        return _json({"ok": False, "message": "无效 wxid"}, status=400)
+    await contact_manager.load_contacts()
+    contact = contact_manager.wxid_to_contact.get(wxid) or {}
+    remote = str(contact.get("avatarLink") or "")
+    hit = await avatar_cache.get_file(wxid, remote)
+    if not hit:
+        return _json({"ok": False, "message": "头像不存在"}, status=404)
+    path, ctype = hit
+    resp = web.FileResponse(path)
+    resp.content_type = ctype or "image/jpeg"
+    resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+    resp.headers["ETag"] = f'"{os.path.basename(path)}-{int(os.path.getmtime(path))}"'
+    return resp
 
 
 def _page(request) -> int:

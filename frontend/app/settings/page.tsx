@@ -35,8 +35,7 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">设置</h1>
-      <form onSubmit={onSubmit} className="mt-6 max-w-xl space-y-4 rounded-2xl border border-line bg-card p-5">
+      <form onSubmit={onSubmit} className="max-w-xl space-y-4 rounded-xl border border-line bg-card p-4">
         <label className="block text-xs text-muted">推送 Webhook（企微）
           <input name="ntfy" defaultValue={cfg.ntfy_url} className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm" />
         </label>

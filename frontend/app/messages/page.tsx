@@ -1,9 +1,10 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
+import { Avatar } from "@/components/avatar";
 import { api, wsUrl } from "@/lib/api";
 import type { Conversation, MessageItem, StatusPayload } from "@/lib/types";
 
@@ -12,17 +13,34 @@ function timeText(ts?: number) {
   return new Date(ts * 1000).toLocaleString();
 }
 
+type ChatKind = "group" | "private" | "official";
+
 function readSelection() {
-  if (typeof window === "undefined") return { kind: "group" as const, peer: "" };
+  if (typeof window === "undefined") return { kind: "group" as ChatKind, peer: "" };
   const params = new URLSearchParams(window.location.search);
-  return {
-    kind: params.get("kind") === "private" ? "private" as const : "group" as const,
-    peer: params.get("peer") || "",
-  };
+  const raw = params.get("kind");
+  const kind: ChatKind = raw === "private" || raw === "official" ? raw : "group";
+  return { kind, peer: params.get("peer") || "" };
+}
+
+function resolvePeer(item: MessageItem, selfWxid: string) {
+  if ((item.from_wxid || "").endsWith("@chatroom")) return item.from_wxid;
+  return item.from_wxid === selfWxid ? item.to_wxid : item.from_wxid;
+}
+
+function UnreadDot({ count }: { count: number }) {
+  if (count <= 0) return null;
+  const text = count > 99 ? "99+" : String(count);
+  return (
+    <span className="ml-auto inline-grid min-w-[18px] shrink-0 place-items-center rounded-full bg-clay px-1.5 py-0.5 text-[10px] leading-none text-white">
+      {text}
+    </span>
+  );
 }
 
 function MessagesInner() {
-  const [kind, setKind] = useState<"group" | "private">("group");
+  const client = useQueryClient();
+  const [kind, setKind] = useState<ChatKind>("group");
   const [peer, setPeer] = useState("");
   useEffect(() => {
     const next = readSelection();
@@ -35,6 +53,9 @@ function MessagesInner() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
+  const stickBottom = useRef(true);
+  const peerRef = useRef(peer);
+  peerRef.current = peer;
 
   const status = useQuery({ queryKey: ["status"], queryFn: () => api<StatusPayload>("/admin/api/status") });
   const peers = useQuery({
@@ -51,23 +72,80 @@ function MessagesInner() {
     setLive([]);
     setOlder([]);
     setHasMore(!!thread.data?.hasMore);
+    stickBottom.current = true;
   }, [peer, thread.data]);
+
+  useEffect(() => {
+    if (!peer) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        await api("/admin/api/messages/read", { method: "POST", body: JSON.stringify({ peer }) });
+        if (cancelled) return;
+        client.setQueryData<Conversation[]>(["conversations", kind], (old) =>
+          (old || []).map((row) => (row.peer === peer ? { ...row, unread: 0 } : row))
+        );
+        client.invalidateQueries({ queryKey: ["unread-total"] });
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [peer, kind, client]);
 
   useEffect(() => {
     const socket = new WebSocket(wsUrl());
     socket.onmessage = (event) => {
       const payload = JSON.parse(event.data);
-      if (payload.event !== "message" || !payload.item || !peer) return;
+      if (payload.event !== "message" || !payload.item) return;
       const item = payload.item as MessageItem;
       const selfWxid = status.data?.wxid || "";
-      const resolved = (item.from_wxid || "").endsWith("@chatroom")
-        ? item.from_wxid
-        : item.from_wxid === selfWxid ? item.to_wxid : item.from_wxid;
-      if (resolved !== peer) return;
-      setLive((prev) => prev.some((row) => row.msg_id === item.msg_id) ? prev : [...prev, item]);
+      const resolved = resolvePeer(item, selfWxid);
+      if (!resolved) return;
+
+      const author = (item.from_wxid || "").endsWith("@chatroom")
+        ? item.sender_wxid
+        : item.from_wxid;
+      const isMine = !!selfWxid && author === selfWxid;
+
+      if (resolved === peerRef.current) {
+        setLive((prev) => prev.some((row) => row.msg_id === item.msg_id) ? prev : [...prev, item]);
+        if (!isMine) {
+          api("/admin/api/messages/read", { method: "POST", body: JSON.stringify({ peer: resolved }) }).catch(() => undefined);
+        }
+        return;
+      }
+
+      if (isMine) return;
+
+      const bump = (list: Conversation[] | undefined) => {
+        if (!list) return list;
+        let found = false;
+        const next = list.map((row) => {
+          if (row.peer !== resolved) return row;
+          found = true;
+          return {
+            ...row,
+            text: item.text || row.text,
+            create_time: item.create_time || row.create_time,
+            total: (row.total || 0) + 1,
+            unread: (row.unread || 0) + 1,
+          };
+        });
+        if (found) return next;
+        return list;
+      };
+      client.setQueryData<Conversation[]>(["conversations", "group"], bump);
+      client.setQueryData<Conversation[]>(["conversations", "private"], bump);
+      client.setQueryData<Conversation[]>(["conversations", "official"], bump);
+      client.setQueryData<{ total: number }>(["unread-total"], (old) => ({
+        total: (old?.total || 0) + 1,
+      }));
     };
     return () => socket.close();
-  }, [peer, status.data?.wxid]);
+  }, [status.data?.wxid, client]);
 
   const items = useMemo(() => {
     const base = [...older, ...(thread.data?.items || []), ...live];
@@ -79,16 +157,26 @@ function MessagesInner() {
     });
   }, [older, thread.data, live]);
 
+  const current = peers.data?.find((item) => item.peer === peer);
+
   const virtual = useVirtualizer({
     count: items.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 92,
+    estimateSize: () => 96,
     overscan: 8,
   });
+
+  useEffect(() => {
+    if (!items.length || !stickBottom.current) return;
+    requestAnimationFrame(() => {
+      virtual.scrollToIndex(items.length - 1, { align: "end" });
+    });
+  }, [items.length, virtual]);
 
   async function loadOlder() {
     const first = items[0];
     if (!first || !peer) return;
+    stickBottom.current = false;
     const page = await api<{ items: MessageItem[]; hasMore: boolean }>(
       `/admin/api/messages?peer=${encodeURIComponent(peer)}&size=40&before=${first.create_time}&before_id=${encodeURIComponent(first.msg_id)}`
     );
@@ -96,7 +184,7 @@ function MessagesInner() {
     setHasMore(page.hasMore);
   }
 
-  function go(nextKind: "group" | "private", nextPeer = "") {
+  function go(nextKind: ChatKind, nextPeer = "") {
     const query = new URLSearchParams({ kind: nextKind });
     if (nextPeer) query.set("peer", nextPeer);
     window.history.replaceState(null, "", "/messages/?" + query.toString());
@@ -110,6 +198,7 @@ function MessagesInner() {
     const text = draft.trim();
     if (!peer || !text || sending) return;
     setSending(true);
+    stickBottom.current = true;
     try {
       await api("/admin/api/messages/send", { method: "POST", body: JSON.stringify({ peer, text }) });
       setLive((prev) => [...prev, {
@@ -121,6 +210,7 @@ function MessagesInner() {
         contact_name: "",
         create_time: Math.floor(Date.now() / 1000),
         text,
+        avatar: "",
       }]);
       setDraft("");
       toast.success("已发送");
@@ -132,58 +222,105 @@ function MessagesInner() {
   }
 
   return (
-    <div>
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">消息</h1>
-      <div className="mt-4 inline-flex rounded-lg border border-line bg-card p-1 text-sm">
-        <button className={`rounded-md px-3 py-1.5 ${kind === "group" ? "bg-pine text-white" : ""}`} onClick={() => go("group")}>群消息</button>
-        <button className={`rounded-md px-3 py-1.5 ${kind === "private" ? "bg-pine text-white" : ""}`} onClick={() => go("private")}>私聊</button>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="mb-2 shrink-0">
+        <div className="inline-flex rounded-lg border border-line bg-card p-0.5 text-sm">
+          <button className={`rounded-md px-3 py-1 ${kind === "group" ? "bg-pine text-white" : ""}`} onClick={() => go("group")}>群消息</button>
+          <button className={`rounded-md px-3 py-1 ${kind === "private" ? "bg-pine text-white" : ""}`} onClick={() => go("private")}>私聊</button>
+          <button className={`rounded-md px-3 py-1 ${kind === "official" ? "bg-pine text-white" : ""}`} onClick={() => go("official")}>公众号</button>
+        </div>
       </div>
-      <div className="mt-4 grid min-h-[70vh] gap-4 lg:grid-cols-[280px_1fr]">
-        <aside className="max-h-[70vh] overflow-auto rounded-2xl border border-line bg-card">
+      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[280px_1fr]">
+        <aside className="min-h-0 overflow-auto rounded-xl border border-line bg-card">
           {(peers.data || []).map((item) => (
-            <button key={item.peer} onClick={() => go(kind, item.peer)} className={`block w-full border-b border-line px-4 py-3 text-left ${item.peer === peer ? "bg-moss" : ""}`}>
-              <strong className="block text-sm">{item.title}</strong>
-              {kind === "group" && item.customName && item.groupName && item.customName !== item.groupName && <span className="text-xs text-muted">{item.groupName}</span>}
-              <span className="mt-1 block truncate text-xs text-muted">{item.text}</span>
-              <span className="text-[11px] text-muted">{timeText(item.create_time)} · {item.total} 条</span>
+            <button
+              key={item.peer}
+              onClick={() => go(kind, item.peer)}
+              className={`flex w-full items-start gap-3 border-b border-line px-3 py-2.5 text-left ${item.peer === peer ? "bg-moss" : ""}`}
+            >
+              <span className="relative mt-0.5 shrink-0">
+                <Avatar src={item.avatar} label={item.title || item.peer} size={40} />
+                {(item.unread || 0) > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-clay ring-2 ring-card" />
+                )}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <strong className="min-w-0 truncate text-sm">{item.title}</strong>
+                  <UnreadDot count={item.unread || 0} />
+                </span>
+                {kind === "group" && item.customName && item.groupName && item.customName !== item.groupName && (
+                  <span className="block truncate text-xs text-muted">{item.groupName}</span>
+                )}
+                <span className="mt-0.5 block truncate text-xs text-muted">{item.text}</span>
+                <span className="text-[11px] text-muted">{timeText(item.create_time)} · {item.total} 条</span>
+              </span>
             </button>
           ))}
           {!peers.data?.length && <p className="p-4 text-sm text-muted">还没有会话</p>}
         </aside>
-        <section className="flex min-h-[70vh] flex-col rounded-2xl border border-line bg-card">
+        <section className="flex min-h-0 flex-col rounded-xl border border-line bg-card">
           {!peer && <p className="p-6 text-sm text-muted">选择一个会话</p>}
           {peer && (
             <>
-              <div className="flex items-center justify-between border-b border-line px-4 py-3 text-sm">
-                <strong>{peers.data?.find((item) => item.peer === peer)?.title || peer}</strong>
+              <div className="flex shrink-0 items-center gap-3 border-b border-line px-3 py-2.5 text-sm">
+                <Avatar src={current?.avatar} label={current?.title || peer} size={32} />
+                <strong className="min-w-0 flex-1 truncate">{current?.title || peer}</strong>
                 {hasMore && <button className="text-pine" onClick={loadOlder}>加载更早</button>}
               </div>
-              <div ref={parentRef} className="min-h-0 flex-1 overflow-auto">
+              <div
+                ref={parentRef}
+                className="min-h-0 flex-1 overflow-auto"
+                onScroll={() => {
+                  const el = parentRef.current;
+                  if (!el) return;
+                  stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                }}
+              >
                 <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
                   {virtual.getVirtualItems().map((row) => {
                     const item = items[row.index];
+                    const mine = !!status.data?.wxid && item.sender_wxid === status.data.wxid;
                     return (
                       <article
                         key={item.msg_id}
                         ref={virtual.measureElement}
                         data-index={row.index}
-                        className="absolute left-0 top-0 w-full px-4 py-2"
+                        className="absolute left-0 top-0 w-full px-3 py-2"
                         style={{ transform: `translateY(${row.start}px)` }}
                       >
-                        <div className="text-xs text-muted">{item.sender_name || item.sender_wxid} · {timeText(item.create_time)}</div>
-                        {item.text && <p className="mt-1 whitespace-pre-wrap text-sm">{item.text}</p>}
-                        {item.mediaUrl && (/\.(png|jpg|jpeg|gif|webp)$/i.test(item.mediaUrl)
-                          ? <a href={item.mediaUrl} target="_blank" rel="noreferrer"><img alt="" src={item.mediaUrl} className="mt-2 max-h-48 rounded-lg" /></a>
-                          : <a className="text-sm text-pine" href={item.mediaUrl} target="_blank" rel="noreferrer">打开文件</a>)}
+                        <div className={`flex gap-2 ${mine ? "flex-row-reverse" : ""}`}>
+                          <Avatar
+                            src={item.avatar}
+                            label={item.sender_name || item.sender_wxid || "?"}
+                            size={34}
+                            className="mt-0.5"
+                          />
+                          <div className={`min-w-0 max-w-[78%] ${mine ? "text-right" : ""}`}>
+                            <div className="text-xs text-muted">
+                              {item.sender_name || item.sender_wxid} · {timeText(item.create_time)}
+                            </div>
+                            {item.text && (
+                              <p className={`mt-1 inline-block rounded-xl px-3 py-2 text-left text-sm whitespace-pre-wrap ${mine ? "bg-moss" : "bg-[#f2ebe0]"}`}>
+                                {item.text}
+                              </p>
+                            )}
+                            {item.mediaUrl && (/\.(png|jpg|jpeg|gif|webp)$/i.test(item.mediaUrl)
+                              ? <a href={item.mediaUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block"><img alt="" src={item.mediaUrl} className="max-h-48 rounded-lg" /></a>
+                              : <a className="mt-1 inline-block text-sm text-pine" href={item.mediaUrl} target="_blank" rel="noreferrer">打开文件</a>)}
+                          </div>
+                        </div>
                       </article>
                     );
                   })}
                 </div>
               </div>
-              <form onSubmit={sendReply} className="flex gap-2 border-t border-line p-3">
-                <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="回复文本消息" className="flex-1 rounded-lg border border-line px-3 py-2 text-sm" />
-                <button disabled={sending || !draft.trim()} className="rounded-lg bg-pine px-4 py-2 text-sm text-white">{sending ? "发送中" : "发送"}</button>
-              </form>
+              {kind !== "official" && (
+                <form onSubmit={sendReply} className="flex shrink-0 gap-2 border-t border-line p-3">
+                  <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="回复文本消息" className="flex-1 rounded-lg border border-line px-3 py-2 text-sm" />
+                  <button disabled={sending || !draft.trim()} className="rounded-lg bg-pine px-4 py-2 text-sm text-white">{sending ? "发送中" : "发送"}</button>
+                </form>
+              )}
             </>
           )}
         </section>

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -11,9 +12,11 @@ async function run(url: string, body: unknown = {}) {
 
 export default function OverviewPage() {
   const client = useQueryClient();
+  const [syncingLocal, setSyncingLocal] = useState(false);
   const status = useQuery({
     queryKey: ["status"],
     queryFn: () => api<StatusPayload>("/admin/api/status"),
+    refetchInterval: (query) => (query.state.data?.sync?.running || syncingLocal ? 2000 : false),
   });
   const beat = useQuery({
     queryKey: ["heartbeat"],
@@ -22,6 +25,7 @@ export default function OverviewPage() {
   });
   const flow = status.data?.flow || {};
   const scanning = flow.phase === "scan";
+  const syncing = syncingLocal || !!status.data?.sync?.running;
 
   useQuery({
     queryKey: ["qr-poll"],
@@ -48,14 +52,38 @@ export default function OverviewPage() {
     }
   }
 
+  async function syncAll() {
+    if (syncing) return;
+    setSyncingLocal(true);
+    const tip = toast.loading("正在同步通讯录与群名，请稍候…");
+    try {
+      const result = await api<{ ok?: boolean; message?: string }>("/admin/api/sync/all", { method: "POST", body: "{}" });
+      if (result.ok === false) {
+        toast.message(result.message || "同步进行中", { id: tip });
+      } else {
+        toast.success("同步完成", { id: tip });
+      }
+      await client.invalidateQueries({ queryKey: ["status"] });
+      await client.invalidateQueries({ queryKey: ["contacts"] });
+      await client.invalidateQueries({ queryKey: ["groups"] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "同步失败", { id: tip });
+    } finally {
+      setSyncingLocal(false);
+    }
+  }
+
   const data = status.data;
   return (
     <div>
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">概览</h1>
-      <p className="mt-1 text-sm text-muted">登录、心跳和自动恢复</p>
-      <div className="mt-6 grid gap-4 lg:grid-cols-2">
-        <section className="rounded-2xl border border-line bg-card p-5">
-          <h2 className="mb-4 text-sm font-medium text-muted">运行状态</h2>
+      {syncing && (
+        <div className="mb-3 rounded-lg border border-line bg-moss px-3 py-2 text-sm text-pine">
+          {data?.sync?.message || "正在同步通讯录与群名，请稍候…"}
+        </div>
+      )}
+      <div className="grid gap-3 lg:grid-cols-2">
+        <section className="rounded-xl border border-line bg-card p-4">
+          <h2 className="mb-3 text-sm font-medium text-muted">运行状态</h2>
           <dl className="grid grid-cols-[88px_1fr] gap-y-2 text-sm">
             <dt className="text-muted">wxid</dt><dd className="truncate">{data?.wxid || "—"}</dd>
             <dt className="text-muted">wechat861</dt><dd className="truncate">{data?.baseurl || "—"}</dd>
@@ -67,22 +95,23 @@ export default function OverviewPage() {
             <dd>{data?.guard?.recovering ? "进行中" : "空闲"}</dd>
             <dt className="text-muted">资料同步</dt>
             <dd>
-              {data?.sync?.lastTs
-                ? new Date((data.sync.lastTs || 0) * 1000).toLocaleString()
-                : "尚未同步"}
+              {syncing
+                ? (data?.sync?.message || "同步中…")
+                : data?.sync?.lastTs
+                  ? new Date((data.sync.lastTs || 0) * 1000).toLocaleString()
+                  : "尚未同步"}
               <button
-                className="ml-2 text-pine"
-                onClick={() => act(async () => {
-                  await api("/admin/api/sync/all", { method: "POST", body: "{}" });
-                }, "已触发同步")}
+                disabled={syncing}
+                className="ml-2 text-pine disabled:opacity-50"
+                onClick={syncAll}
               >
-                立即同步
+                {syncing ? "同步中…" : "立即同步"}
               </button>
             </dd>
           </dl>
         </section>
-        <section className="rounded-2xl border border-line bg-card p-5">
-          <h2 className="mb-4 text-sm font-medium text-muted">登录恢复</h2>
+        <section className="rounded-xl border border-line bg-card p-4">
+          <h2 className="mb-3 text-sm font-medium text-muted">登录恢复</h2>
           <label className="mb-1 block text-xs text-muted">固定设备 ID</label>
           <input id="device-id" defaultValue={data?.deviceId || ""} className="mb-3 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm" placeholder="与首次扫码设备一致" />
           <div className="flex flex-wrap gap-2">

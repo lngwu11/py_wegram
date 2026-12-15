@@ -63,17 +63,15 @@ export default function HongbaoPage() {
 
   return (
     <div>
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">红包</h1>
-      <p className="mt-1 text-sm text-muted">只统计抢到的金额。跳过和失败可在列表里查看原因。</p>
-      <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="今日金额" value={`${data?.todayAmountYuan || "0.00"} 元`} hint={`${data?.todayCount || 0} 个`} />
         <Stat label="累计金额" value={`${data?.totalAmountYuan || "0.00"} 元`} hint={`${data?.totalCount || 0} 个`} />
         <Stat label="今日个数" value={String(data?.todayCount || 0)} />
         <Stat label="累计个数" value={String(data?.totalCount || 0)} />
       </div>
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <section className="rounded-2xl border border-line bg-card p-5">
-          <h2 className="mb-3 text-sm font-medium text-muted">按群</h2>
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <section className="rounded-xl border border-line bg-card p-4">
+          <h2 className="mb-2 text-sm font-medium text-muted">按群</h2>
           {(data?.byGroup || []).length === 0 && <p className="text-sm text-muted">还没有抢到的记录</p>}
           <ul className="space-y-2 text-sm">
             {(data?.byGroup || []).map((row) => (
@@ -84,8 +82,8 @@ export default function HongbaoPage() {
             ))}
           </ul>
         </section>
-        <section className="rounded-2xl border border-line bg-card p-5">
-          <h2 className="mb-3 text-sm font-medium text-muted">按天</h2>
+        <section className="rounded-xl border border-line bg-card p-4">
+          <h2 className="mb-2 text-sm font-medium text-muted">按天</h2>
           {(data?.byDay || []).length === 0 && <p className="text-sm text-muted">还没有抢到的记录</p>}
           <ul className="space-y-2 text-sm">
             {(data?.byDay || []).map((row) => (
@@ -97,7 +95,7 @@ export default function HongbaoPage() {
           </ul>
         </section>
       </div>
-      <div className="mt-6 flex flex-wrap gap-2">
+      <div className="mt-3 flex flex-wrap gap-2">
         {STATUS.map((item) => (
           <button
             key={item.label}
@@ -108,8 +106,8 @@ export default function HongbaoPage() {
           </button>
         ))}
       </div>
-      <p className="mt-3 text-sm text-muted">共 {list.data?.total || 0} 条</p>
-      <div className="mt-3 overflow-auto rounded-2xl border border-line bg-card">
+      <p className="mt-2 text-sm text-muted">共 {list.data?.total || 0} 条</p>
+      <div className="mt-2 overflow-auto rounded-xl border border-line bg-card">
         <table className="w-full text-left text-sm">
           <thead className="text-xs text-muted">
             <tr>
@@ -150,9 +148,9 @@ export default function HongbaoPage() {
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
-    <section className="rounded-2xl border border-line bg-card px-4 py-3">
+    <section className="rounded-xl border border-line bg-card px-3 py-2.5">
       <div className="text-xs text-muted">{label}</div>
-      <div className="mt-1 font-[family-name:var(--font-source)] text-2xl">{value}</div>
+      <div className="mt-0.5 font-[family-name:var(--font-source)] text-xl">{value}</div>
       {hint && <div className="text-xs text-muted">{hint}</div>}
     </section>
   );

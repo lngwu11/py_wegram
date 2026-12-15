@@ -19,8 +19,7 @@ export default function PluginsPage() {
   }
 
   return (
-    <div className="space-y-4">
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">插件</h1>
+    <div className="space-y-3">
       {(query.data || []).map((item) => (
         <PluginCard key={item.id} item={item} onSave={save} />
       ))}
@@ -31,8 +30,8 @@ export default function PluginsPage() {
 function PluginCard({ item, onSave }: { item: PluginItem; onSave: (id: string, enabled: boolean, config: Record<string, unknown>) => Promise<void> }) {
   const [enabled, setEnabled] = useState(item.enabled);
   return (
-    <section className="rounded-2xl border border-line bg-card p-5">
-      <div className="mb-4 flex items-center gap-3">
+    <section className="rounded-xl border border-line bg-card p-4">
+      <div className="mb-3 flex items-center gap-3">
         <h2 className="text-lg">{item.name}</h2>
         <span className={`rounded-full px-2 py-0.5 text-xs ${enabled ? "bg-moss text-pine" : "bg-line text-muted"}`}>{enabled ? "运行中" : "已停止"}</span>
         <button className="ml-auto rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => {

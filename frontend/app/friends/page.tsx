@@ -43,10 +43,7 @@ export default function FriendsPage() {
 
   return (
     <div>
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">好友</h1>
-      <p className="mt-1 text-sm text-muted">处理好友申请，搜索并发送好友请求。</p>
-
-      <section className="mt-6 rounded-2xl border border-line bg-card p-5">
+      <section className="rounded-xl border border-line bg-card p-4">
         <h2 className="text-sm font-medium text-muted">待处理申请</h2>
         <ul className="mt-3 space-y-2">
           {(requests.data?.items || []).map((item) => (
@@ -74,7 +71,7 @@ export default function FriendsPage() {
         </ul>
       </section>
 
-      <section className="mt-4 rounded-2xl border border-line bg-card p-5">
+      <section className="mt-3 rounded-xl border border-line bg-card p-4">
         <h2 className="text-sm font-medium text-muted">搜索并添加</h2>
         <div className="mt-3 flex flex-wrap gap-2">
           <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="微信号 / 手机号" className="rounded-lg border border-line px-3 py-2 text-sm" />

@@ -4,6 +4,7 @@ logs
 __pycache__
 config.yaml
 data/
+avatars/
 *.imported
 build/
 dist/

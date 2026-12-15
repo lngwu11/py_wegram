@@ -11,7 +11,8 @@ from utils.group_manager import group_manager
 
 _INTERVAL = 6 * 3600
 _task: Optional[asyncio.Task] = None
-_last: dict = {"ts": 0, "contacts": "", "groups": ""}
+_busy = False
+_last: dict = {"ts": 0, "contacts": "", "groups": "", "reason": "", "message": ""}
 
 
 def snapshot() -> dict:
@@ -19,30 +20,46 @@ def snapshot() -> dict:
         "lastTs": int(_last.get("ts") or 0),
         "contacts": _last.get("contacts") or "",
         "groups": _last.get("groups") or "",
-        "running": bool(_task and not _task.done()),
+        "running": _busy,
+        "reason": _last.get("reason") or "",
+        "message": _last.get("message") or "",
     }
 
 
 async def run_once(reason: str = "manual") -> dict:
+    global _busy
+    if _busy:
+        return {"ok": False, "message": "同步进行中，请稍候", "snapshot": snapshot()}
+    _busy = True
+    _last["reason"] = reason
+    _last["message"] = "正在同步通讯录与群名…"
     logger.info(f"auto_sync 开始 reason={reason}")
     try:
-        from api.wechat_api import wechat_api
-        import config
-        await wechat_api(
-            "NEW_INIT",
-            query_params={"wxid": config.WXID, "MaxSynckey": "", "CurrentSynckey": ""},
-            timeout=20,
-        )
-    except Exception as e:
-        logger.warning(f"Newinit 跳过: {e}")
+        try:
+            from api.wechat_api import wechat_api
+            import config
+            await wechat_api(
+                "NEW_INIT",
+                query_params={"wxid": config.WXID, "MaxSynckey": "", "CurrentSynckey": ""},
+                timeout=20,
+            )
+        except Exception as e:
+            logger.warning(f"Newinit 跳过: {e}")
 
-    contacts = await contact_manager.sync_from_wechat()
-    groups = await group_manager.sync_names()
-    _last["ts"] = int(time.time())
-    _last["contacts"] = contacts.get("message") or f"total={contacts.get('total')}"
-    _last["groups"] = f"updated={groups.get('updated')} failed={groups.get('failed')}"
-    logger.info(f"auto_sync 完成 contacts={_last['contacts']} groups={_last['groups']}")
-    return {"ok": True, "contacts": contacts, "groups": groups, "snapshot": snapshot()}
+        _last["message"] = "正在同步通讯录…"
+        contacts = await contact_manager.sync_from_wechat()
+        _last["message"] = "正在同步群名…"
+        groups = await group_manager.sync_names()
+        _last["ts"] = int(time.time())
+        _last["contacts"] = contacts.get("message") or f"total={contacts.get('total')}"
+        _last["groups"] = f"updated={groups.get('updated')} failed={groups.get('failed')}"
+        _last["message"] = "同步完成"
+        logger.info(f"auto_sync 完成 contacts={_last['contacts']} groups={_last['groups']}")
+        return {"ok": True, "contacts": contacts, "groups": groups, "snapshot": snapshot()}
+    finally:
+        _busy = False
+        if _last.get("message") == "正在同步通讯录…" or _last.get("message") == "正在同步群名…" or _last.get("message") == "正在同步通讯录与群名…":
+            _last["message"] = ""
 
 
 async def _loop():

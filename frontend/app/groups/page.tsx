@@ -17,6 +17,7 @@ export default function GroupsPage() {
   const [groupName, setGroupName] = useState("");
   const [invite, setInvite] = useState("");
   const [kick, setKick] = useState("");
+  const [syncing, setSyncing] = useState(false);
   const query = useQuery({
     queryKey: ["groups", q, page],
     queryFn: () => api<Page<GroupRow>>(`/admin/api/groups?q=${encodeURIComponent(q)}&page=${page}&size=50`),
@@ -42,18 +43,26 @@ export default function GroupsPage() {
 
   return (
     <div>
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">群聊</h1>
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2">
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="群名、自定义群名或群 id" className="rounded-lg border border-line bg-white px-3 py-2 text-sm" />
         <button className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => { setPage(1); client.invalidateQueries({ queryKey: ["groups"] }); }}>搜索</button>
-        <button className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={async () => {
-          const result = await api<{ updated?: number; message?: string }>("/admin/api/groups/sync-names", { method: "POST", body: "{}" });
-          toast.success(result.updated ? `已同步 ${result.updated} 个群` : (result.message || "没有更新"));
-          client.invalidateQueries({ queryKey: ["groups"] });
-        }}>同步群名</button>
+        <button disabled={syncing} className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={async () => {
+          if (syncing) return;
+          setSyncing(true);
+          const tip = toast.loading("正在同步群名，请稍候…");
+          try {
+            const result = await api<{ updated?: number; message?: string }>("/admin/api/groups/sync-names", { method: "POST", body: "{}" });
+            toast.success(result.updated ? `已同步 ${result.updated} 个群` : (result.message || "没有更新"), { id: tip });
+            client.invalidateQueries({ queryKey: ["groups"] });
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "同步失败", { id: tip });
+          } finally {
+            setSyncing(false);
+          }
+        }}>{syncing ? "同步中…" : "同步群名"}</button>
       </div>
-      <p className="mt-3 text-sm text-muted">共 {query.data?.total || 0} 个群。自定义群名来自微信里的群备注。</p>
-      <div className="mt-3 overflow-auto rounded-2xl border border-line bg-card">
+      <p className="mt-2 text-sm text-muted">共 {query.data?.total || 0} 个群。自定义群名来自微信里的群备注。</p>
+      <div className="mt-2 overflow-auto rounded-xl border border-line bg-card">
         <table className="w-full text-left text-sm">
           <thead className="text-xs text-muted"><tr><th className="px-4 py-3">群名</th><th>自定义群名</th><th>人数</th><th>群 id</th><th></th></tr></thead>
           <tbody>

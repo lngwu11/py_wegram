@@ -11,7 +11,7 @@ class MessageStore:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self._init()
 
     def _init(self):
@@ -81,7 +81,17 @@ class MessageStore:
             self.conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_friend_req_v1 ON friend_requests(v1)"
             )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conversation_reads (
+                    peer TEXT PRIMARY KEY,
+                    last_read_ts INTEGER NOT NULL DEFAULT 0,
+                    last_read_msg_id TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
             self.conn.commit()
+            self._seed_conversation_reads()
 
     def save(self, row: dict) -> None:
         with self.lock:
@@ -127,8 +137,52 @@ class MessageStore:
             )
             self.conn.commit()
 
+    def _seed_conversation_reads(self) -> None:
+        """首次启用未读：把现有会话水位标到最新，避免历史全变未读。"""
+        self_wxid = ""
+        try:
+            self_wxid = str(config.cfg.service.wxid or "")
+        except Exception:
+            self_wxid = ""
+        with self.lock:
+            n = self.conn.execute("SELECT COUNT(*) FROM conversation_reads").fetchone()[0]
+            if n:
+                return
+            has_msg = self.conn.execute("SELECT 1 FROM messages LIMIT 1").fetchone()
+            if not has_msg:
+                return
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO conversation_reads (peer, last_read_ts, last_read_msg_id)
+                SELECT peer, MAX(create_time), ''
+                FROM (
+                    SELECT
+                        CASE
+                            WHEN from_wxid LIKE '%@chatroom' THEN from_wxid
+                            WHEN from_wxid = ? THEN to_wxid
+                            ELSE from_wxid
+                        END AS peer,
+                        create_time
+                    FROM messages
+                )
+                WHERE peer IS NOT NULL AND peer != ''
+                GROUP BY peer
+                """,
+                (self_wxid,),
+            )
+            self.conn.commit()
+
+    def _peer_filter_sql(self, kind: str, col: str = "peer") -> str:
+        if kind == "group":
+            return f"{col} LIKE '%@chatroom'"
+        if kind == "official":
+            return f"{col} NOT LIKE '%@chatroom' AND {col} LIKE 'gh\\_%' ESCAPE '\\'"
+        return f"{col} NOT LIKE '%@chatroom' AND {col} NOT LIKE 'gh\\_%' ESCAPE '\\'"
+
     def list_peers(self, kind: str, self_wxid: str) -> list:
-        group_sql = "peer LIKE '%@chatroom'" if kind == "group" else "peer NOT LIKE '%@chatroom'"
+        # group: 群；official: 公众号(gh_)；private: 其余私聊（不含公众号）
+        peer_filter = self._peer_filter_sql(kind, "peer")
+        unread_filter = self._peer_filter_sql(kind, "t.peer")
         sql = f"""
             WITH tagged AS (
                 SELECT
@@ -137,24 +191,125 @@ class MessageStore:
                         WHEN from_wxid = ? THEN to_wxid
                         ELSE from_wxid
                     END AS peer,
+                    CASE
+                        WHEN from_wxid LIKE '%@chatroom' THEN sender_wxid
+                        ELSE from_wxid
+                    END AS author,
                     text, contact_name, sender_name, create_time, msg_id
                 FROM messages
             ),
             latest AS (
                 SELECT peer, MAX(create_time) AS create_time, COUNT(*) AS total
                 FROM tagged
-                WHERE peer != '' AND {group_sql}
+                WHERE peer != '' AND {peer_filter}
                 GROUP BY peer
+            ),
+            unread AS (
+                SELECT t.peer AS peer, COUNT(*) AS unread
+                FROM tagged t
+                LEFT JOIN conversation_reads r ON r.peer = t.peer
+                WHERE t.peer != '' AND {unread_filter}
+                  AND t.author != ?
+                  AND (
+                    t.create_time > COALESCE(r.last_read_ts, 0)
+                    OR (
+                      t.create_time = COALESCE(r.last_read_ts, 0)
+                      AND t.msg_id > COALESCE(r.last_read_msg_id, '')
+                      AND COALESCE(r.last_read_msg_id, '') != ''
+                    )
+                  )
+                GROUP BY t.peer
             )
-            SELECT t.peer, t.text, t.contact_name, t.sender_name, t.create_time, l.total
+            SELECT t.peer, t.text, t.contact_name, t.sender_name, t.create_time, l.total,
+                   COALESCE(u.unread, 0) AS unread
             FROM tagged t
             JOIN latest l ON l.peer = t.peer AND l.create_time = t.create_time
+            LEFT JOIN unread u ON u.peer = t.peer
             GROUP BY t.peer
             ORDER BY t.create_time DESC
         """
         with self.lock:
-            rows = self.conn.execute(sql, (self_wxid,)).fetchall()
-        return [dict(row) for row in rows]
+            rows = self.conn.execute(sql, (self_wxid, self_wxid)).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["unread"] = int(item.get("unread") or 0)
+            out.append(item)
+        return out
+
+    def mark_read(self, peer: str, self_wxid: str = "") -> dict:
+        peer = (peer or "").strip()
+        if not peer:
+            return {"ok": False, "message": "缺少 peer"}
+        if peer.endswith("@chatroom"):
+            where = "from_wxid = ?"
+            args: list = [peer]
+        else:
+            where = "(from_wxid = ? OR to_wxid = ?) AND from_wxid NOT LIKE '%@chatroom'"
+            args = [peer, peer]
+        with self.lock:
+            row = self.conn.execute(
+                f"""
+                SELECT create_time, msg_id FROM messages
+                WHERE {where}
+                ORDER BY create_time DESC, msg_id DESC
+                LIMIT 1
+                """,
+                args,
+            ).fetchone()
+            if row:
+                ts = int(row["create_time"] or 0)
+                msg_id = str(row["msg_id"] or "")
+            else:
+                import time
+                ts = int(time.time())
+                msg_id = ""
+            self.conn.execute(
+                """
+                INSERT INTO conversation_reads (peer, last_read_ts, last_read_msg_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT(peer) DO UPDATE SET
+                    last_read_ts=excluded.last_read_ts,
+                    last_read_msg_id=excluded.last_read_msg_id
+                """,
+                (peer, ts, msg_id),
+            )
+            self.conn.commit()
+        return {"ok": True, "peer": peer, "lastReadTs": ts, "lastReadMsgId": msg_id, "unread": 0}
+
+    def unread_total(self, self_wxid: str) -> int:
+        sql = """
+            WITH tagged AS (
+                SELECT
+                    CASE
+                        WHEN from_wxid LIKE '%@chatroom' THEN from_wxid
+                        WHEN from_wxid = ? THEN to_wxid
+                        ELSE from_wxid
+                    END AS peer,
+                    CASE
+                        WHEN from_wxid LIKE '%@chatroom' THEN sender_wxid
+                        ELSE from_wxid
+                    END AS author,
+                    create_time, msg_id
+                FROM messages
+            )
+            SELECT COUNT(*) AS n
+            FROM tagged t
+            LEFT JOIN conversation_reads r ON r.peer = t.peer
+            WHERE t.peer != ''
+              AND t.author != ?
+              AND (
+                t.create_time > COALESCE(r.last_read_ts, 0)
+                OR (
+                  t.create_time = COALESCE(r.last_read_ts, 0)
+                  AND t.msg_id > COALESCE(r.last_read_msg_id, '')
+                  AND COALESCE(r.last_read_msg_id, '') != ''
+                )
+              )
+        """
+        with self.lock:
+            row = self.conn.execute(sql, (self_wxid, self_wxid)).fetchone()
+        return int(row["n"] if row else 0)
 
     def list_for_peer(self, peer: str, limit: int = 80, before_time: int = 0, before_id: str = "") -> dict:
         limit = min(max(limit, 1), 200)

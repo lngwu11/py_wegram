@@ -24,7 +24,14 @@ export type StatusPayload = {
   deviceId: string;
   flow: LoginFlow;
   guard?: GuardState;
-  sync?: { lastTs?: number; contacts?: string; groups?: string; running?: boolean };
+  sync?: {
+    lastTs?: number;
+    contacts?: string;
+    groups?: string;
+    running?: boolean;
+    reason?: string;
+    message?: string;
+  };
 };
 
 export type MessageItem = {
@@ -37,6 +44,7 @@ export type MessageItem = {
   create_time: number;
   text: string;
   mediaUrl?: string;
+  avatar?: string;
 };
 
 export type Conversation = {
@@ -45,8 +53,10 @@ export type Conversation = {
   text: string;
   create_time: number;
   total: number;
+  unread?: number;
   customName?: string;
   groupName?: string;
+  avatar?: string;
 };
 
 export type Contact = {

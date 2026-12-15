@@ -124,6 +124,19 @@ async def archive_incoming(
         "raw_xml": (raw_xml or "")[:20000],
     })
     item = message_store.get(str(msg_id)) or {}
+    try:
+        from admin import avatar_cache
+        from utils.contact_manager import contact_manager
+        sender = item.get("sender_wxid") or ""
+        contact = contact_manager.wxid_to_contact.get(sender) or {}
+        remote = contact.get("avatarLink") or ""
+        if sender and remote:
+            avatar_cache.schedule_refresh(sender, remote)
+            item["avatar"] = avatar_cache.public_url(sender)
+        else:
+            item["avatar"] = ""
+    except Exception:
+        item["avatar"] = ""
     await hub.publish({"event": "message", "item": item})
 
     if kind and isinstance(content, dict):

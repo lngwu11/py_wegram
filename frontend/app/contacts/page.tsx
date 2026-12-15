@@ -9,6 +9,25 @@ import type { Contact } from "@/lib/types";
 type Page = { total: number; items: Contact[] };
 type Label = { id: string; name: string };
 
+function nickName(item: Contact) {
+  const nick = (item.nickname || "").trim();
+  if (nick) return nick;
+  const name = (item.name || "").trim();
+  const alias = (item.alias || "").trim();
+  // 旧数据可能没有 nickname：name 若等于备注则不可靠，退回 wxid
+  if (name && name !== alias) return name;
+  return item.wxId;
+}
+
+function remarkName(item: Contact) {
+  const alias = (item.alias || "").trim();
+  if (!alias) return "";
+  const nick = nickName(item);
+  // 与昵称相同则不算自定义备注
+  if (alias === nick) return "";
+  return alias;
+}
+
 export default function ContactsPage() {
   const client = useQueryClient();
   const [q, setQ] = useState("");
@@ -20,6 +39,7 @@ export default function ContactsPage() {
   const [remarkWxid, setRemarkWxid] = useState("");
   const [remarkText, setRemarkText] = useState("");
   const [newLabel, setNewLabel] = useState("");
+  const [syncing, setSyncing] = useState(false);
   const labels = useQuery({
     queryKey: ["labels"],
     queryFn: () => api<{ items: Label[] }>("/admin/api/labels"),
@@ -46,10 +66,24 @@ export default function ContactsPage() {
     client.invalidateQueries({ queryKey: ["contacts"] });
   }
 
+  async function syncContacts() {
+    if (syncing) return;
+    setSyncing(true);
+    const tip = toast.loading("正在同步通讯录，请稍候…");
+    try {
+      const result = await api<{ total?: number; message?: string }>("/admin/api/contacts/sync", { method: "POST", body: "{}" });
+      toast.success(result.total ? `同步 ${result.total} 人` : (result.message || "没有更新"), { id: tip });
+      client.invalidateQueries({ queryKey: ["contacts"] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "同步失败", { id: tip });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   return (
     <div>
-      <h1 className="font-[family-name:var(--font-source)] text-3xl">通讯录</h1>
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2">
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="按名称搜索" className="rounded-lg border border-line bg-white px-3 py-2 text-sm" />
         <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} className="rounded-lg border border-line bg-white px-2 text-sm">
           <option value="all">全部类型</option><option value="person">个人</option><option value="group">群</option>
@@ -62,11 +96,9 @@ export default function ContactsPage() {
           {(labels.data?.items || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
         <button className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => { setPage(1); client.invalidateQueries({ queryKey: ["contacts"] }); }}>搜索</button>
-        <button className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={async () => {
-          const result = await api<{ total?: number; message?: string }>("/admin/api/contacts/sync", { method: "POST", body: "{}" });
-          toast.success(result.total ? `同步 ${result.total} 人` : (result.message || "没有更新"));
-          client.invalidateQueries({ queryKey: ["contacts"] });
-        }}>同步通讯录</button>
+        <button disabled={syncing} className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={syncContacts}>
+          {syncing ? "同步中…" : "同步通讯录"}
+        </button>
       </div>
       <div className="mt-3 flex flex-wrap gap-2 text-sm">
         <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} placeholder="新标签名" className="rounded-lg border border-line px-3 py-1.5" />
@@ -99,26 +131,40 @@ export default function ContactsPage() {
           ))}
         </div>
       )}
-      <div className="mt-3 overflow-auto rounded-2xl border border-line bg-card">
+      <div className="mt-2 overflow-auto rounded-xl border border-line bg-card">
         <table className="w-full text-left text-sm">
-          <thead className="text-xs text-muted"><tr><th className="px-4 py-3"></th><th>名称</th><th>备注</th><th>wxid</th><th>标签</th><th>类型</th><th>接收</th><th></th></tr></thead>
+          <thead className="text-xs text-muted">
+            <tr>
+              <th className="px-4 py-3"></th>
+              <th>名称</th>
+              <th>备注</th>
+              <th>wxid</th>
+              <th>标签</th>
+              <th>类型</th>
+              <th>接收</th>
+              <th></th>
+            </tr>
+          </thead>
           <tbody>
-            {items.map((item) => (
-              <tr key={item.wxId} className="border-t border-line">
-                <td className="px-4"><input type="checkbox" checked={picked.includes(item.wxId)} onChange={(e) => setPicked((prev) => e.target.checked ? [...prev, item.wxId] : prev.filter((id) => id !== item.wxId))} /></td>
-                <td className="py-3">{item.name || item.wxId}</td>
-                <td>{item.alias || "—"}</td>
-                <td className="text-muted">{item.wxId}</td>
-                <td className="text-muted">{item.labelIds || "—"}</td>
-                <td>{item.isGroup ? "群" : "个人"}</td>
-                <td><input type="checkbox" checked={!!item.isReceive} onChange={(e) => setReceive([item.wxId], e.target.checked)} /></td>
-                <td className="pr-4 text-right">
-                  {!item.isGroup && (
-                    <button className="text-pine" onClick={() => { setRemarkWxid(item.wxId); setRemarkText(item.alias || ""); }}>改备注</button>
-                  )}
-                </td>
-              </tr>
-            ))}
+            {items.map((item) => {
+              const remark = remarkName(item);
+              return (
+                <tr key={item.wxId} className="border-t border-line">
+                  <td className="px-4"><input type="checkbox" checked={picked.includes(item.wxId)} onChange={(e) => setPicked((prev) => e.target.checked ? [...prev, item.wxId] : prev.filter((id) => id !== item.wxId))} /></td>
+                  <td className="py-3">{nickName(item)}</td>
+                  <td>{remark || "—"}</td>
+                  <td className="text-muted">{item.wxId}</td>
+                  <td className="text-muted">{item.labelIds || "—"}</td>
+                  <td>{item.isGroup ? "群" : "个人"}</td>
+                  <td><input type="checkbox" checked={!!item.isReceive} onChange={(e) => setReceive([item.wxId], e.target.checked)} /></td>
+                  <td className="pr-4 text-right">
+                    {!item.isGroup && (
+                      <button className="text-pine" onClick={() => { setRemarkWxid(item.wxId); setRemarkText(item.alias || ""); }}>改备注</button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
