@@ -149,26 +149,29 @@ class ContactManager:
             logger.error(f"更新联系人字段失败 - ChatID: {chat_id}, 更新: {updates}, 错误: {e}")
             return False
 
-    async def search_contacts_by_name(self, username: str = "") -> list:
-        """根据用户名搜索联系人"""
+    async def search_contacts_by_name(self, username: str = "", label_id: str = "") -> list:
+        """根据用户名/标签搜索联系人"""
         try:
-            # 先加载最新的联系人信息
             await self.load_contacts()
-
-            if not username or not username.strip():
-                return self.contacts
-
-            # 搜索name字段包含username的联系人（不区分大小写）
-            username_lower = username.strip().lower()
-            matching_contacts = []
-
+            username_lower = (username or "").strip().lower()
+            label = (label_id or "").strip()
+            matching = []
             for contact in self.contacts:
-                contact_name = contact.get("name", "")
-                if contact_name and username_lower in contact_name.lower():
-                    matching_contacts.append(contact)
-
-            return matching_contacts
-
+                if label:
+                    ids = str(contact.get("labelIds") or "").replace(" ", "").split(",")
+                    if label not in ids:
+                        continue
+                if username_lower:
+                    hay = " ".join([
+                        str(contact.get("name") or ""),
+                        str(contact.get("alias") or ""),
+                        str(contact.get("nickname") or ""),
+                        str(contact.get("wxId") or ""),
+                    ]).lower()
+                    if username_lower not in hay:
+                        continue
+                matching.append(contact)
+            return matching
         except Exception as e:
             logger.error(f"搜索联系人失败 - 用户名: {username}, 错误: {e}")
             return []
@@ -256,7 +259,9 @@ class ContactManager:
                         "chatId": -9999999999,
                         "isGroup": is_group,
                         "isReceive": True,
-                        "alias": "",
+                        "alias": getattr(user_info, "remark", "") or "",
+                        "nickname": getattr(user_info, "nickname", "") or "",
+                        "labelIds": getattr(user_info, "label_ids", "") or "",
                         "avatarLink": user_info.avatar_url or "",
                     }
                     self.contacts.append(contact)
@@ -265,6 +270,9 @@ class ContactManager:
                 else:
                     existing["name"] = user_info.name or existing.get("name") or ""
                     existing["isGroup"] = is_group
+                    existing["alias"] = getattr(user_info, "remark", "") or existing.get("alias") or ""
+                    existing["nickname"] = getattr(user_info, "nickname", "") or existing.get("nickname") or ""
+                    existing["labelIds"] = getattr(user_info, "label_ids", "") or existing.get("labelIds") or ""
                     if user_info.avatar_url:
                         existing["avatarLink"] = user_info.avatar_url
             if batch_index < len(batches) - 1:

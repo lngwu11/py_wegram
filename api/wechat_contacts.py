@@ -6,9 +6,27 @@ from api.wechat_api import wechat_api
 
 # 获取用户信息
 class UserInfo:
-    def __init__(self, name, avatar_url):
+    def __init__(self, name, avatar_url, remark="", nickname="", label_ids=""):
         self.name = name
         self.avatar_url = avatar_url
+        self.remark = remark or ""
+        self.nickname = nickname or ""
+        self.label_ids = label_ids or ""
+
+
+def _contact_fields(contact: dict, fallback: str = "") -> UserInfo:
+    remark = (contact.get("Remark") or {}).get("string") if isinstance(contact.get("Remark"), dict) else (contact.get("Remark") or "")
+    nickname = (contact.get("NickName") or {}).get("string") if isinstance(contact.get("NickName"), dict) else (contact.get("NickName") or "")
+    remark = remark or ""
+    nickname = nickname or ""
+    label_ids = contact.get("LabelIDList") or contact.get("LabelIdList") or ""
+    if isinstance(label_ids, list):
+        label_ids = ",".join(str(x) for x in label_ids if str(x))
+    else:
+        label_ids = str(label_ids or "")
+    name = remark or nickname or fallback
+    avatar_url = contact.get("BigHeadImgUrl") or contact.get("SmallHeadImgUrl") or ""
+    return UserInfo(name, avatar_url, remark=remark, nickname=nickname, label_ids=label_ids)
 
 
 async def get_user_info(towxids):
@@ -51,32 +69,16 @@ async def get_user_info(towxids):
             contact_list = result["Data"]["ContactList"]
             if contact_list and len(contact_list) > 0:
                 if is_batch:
-                    # 批量查询：返回字典，key为wxid，value为UserInfo
                     user_info_dict = {}
                     for i, wxid in enumerate(wxid_list):
-                        if i < len(contact_list):
-                            contact = contact_list[i]
-                            name = (contact.get("Remark", {}).get("string") or
-                                    contact.get("NickName", {}).get("string") or
-                                    f"微信_{wxid}")
-                            avatar_url = (contact.get("BigHeadImgUrl") or
-                                          contact.get("SmallHeadImgUrl") or
-                                          "")
-                            user_info_dict[wxid] = UserInfo(name, avatar_url)
+                        if i < len(contact_list) and isinstance(contact_list[i], dict):
+                            user_info_dict[wxid] = _contact_fields(contact_list[i], f"微信_{wxid}")
                         else:
-                            # 如果contact_list长度不够，填充None
                             user_info_dict[wxid] = None
                     return user_info_dict
                 else:
-                    # 单个查询：返回单个UserInfo对象（保持原功能）
                     contact = contact_list[0]
-                    name = (contact.get("Remark", {}).get("string") or
-                            contact.get("NickName", {}).get("string") or
-                            towxids_str)
-                    avatar_url = (contact.get("BigHeadImgUrl") or
-                                  contact.get("SmallHeadImgUrl") or
-                                  "")
-                    return UserInfo(name, avatar_url)
+                    return _contact_fields(contact, towxids_str)
     except (KeyError, IndexError, TypeError) as e:
         logger.error(f"解析联系人信息时出错: {str(e)}")
 

@@ -38,6 +38,49 @@ class MessageStore:
             self.conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(create_time)"
             )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hongbao (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    send_id TEXT,
+                    chatroom_id TEXT,
+                    chatroom_name TEXT,
+                    sender_wxid TEXT,
+                    sender_name TEXT,
+                    amount INTEGER DEFAULT 0,
+                    total_amount INTEGER DEFAULT 0,
+                    rec_num INTEGER DEFAULT 0,
+                    total_num INTEGER DEFAULT 0,
+                    message TEXT
+                )
+                """
+            )
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_hongbao_time ON hongbao(created_at)"
+            )
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_hongbao_send ON hongbao(send_id, status)"
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS friend_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at INTEGER NOT NULL,
+                    from_wxid TEXT,
+                    from_nickname TEXT,
+                    content TEXT,
+                    v1 TEXT,
+                    v2 TEXT,
+                    scene INTEGER DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                )
+                """
+            )
+            self.conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_friend_req_v1 ON friend_requests(v1)"
+            )
             self.conn.commit()
 
     def save(self, row: dict) -> None:
@@ -180,6 +223,180 @@ class MessageStore:
         item["mediaUrl"] = ("/admin/media/" + media.replace("\\", "/")) if media else ""
         item.pop("raw_xml", None)
         return item
+
+
+    def save_hongbao(self, row: dict) -> None:
+        status = row.get("status") or "failed"
+        send_id = (row.get("send_id") or "").strip()
+        with self.lock:
+            if send_id:
+                exists = self.conn.execute(
+                    "SELECT 1 FROM hongbao WHERE send_id=? AND status=? LIMIT 1",
+                    (send_id, status),
+                ).fetchone()
+                if exists:
+                    return
+            self.conn.execute(
+                """
+                INSERT INTO hongbao (
+                    created_at, status, send_id, chatroom_id, chatroom_name,
+                    sender_wxid, sender_name, amount, total_amount, rec_num, total_num, message
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(row.get("created_at") or 0),
+                    status,
+                    send_id,
+                    row.get("chatroom_id") or "",
+                    row.get("chatroom_name") or "",
+                    row.get("sender_wxid") or "",
+                    row.get("sender_name") or "",
+                    int(row.get("amount") or 0),
+                    int(row.get("total_amount") or 0),
+                    int(row.get("rec_num") or 0),
+                    int(row.get("total_num") or 0),
+                    row.get("message") or "",
+                ),
+            )
+            self.conn.commit()
+
+    def list_hongbao(self, status: str = "", page: int = 1, size: int = 50) -> dict:
+        page = max(page, 1)
+        size = min(max(size, 1), 100)
+        where = ""
+        args: list = []
+        if status:
+            where = "WHERE status=?"
+            args.append(status)
+        with self.lock:
+            total = self.conn.execute(f"SELECT COUNT(*) FROM hongbao {where}", args).fetchone()[0]
+            rows = self.conn.execute(
+                f"SELECT * FROM hongbao {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                args + [size, (page - 1) * size],
+            ).fetchall()
+        return {
+            "total": total,
+            "page": page,
+            "size": size,
+            "items": [self._hongbao_public(row) for row in rows],
+        }
+
+    def hongbao_stats(self) -> dict:
+        import datetime
+
+        start = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        today_ts = int(start.timestamp())
+        with self.lock:
+            total = self.conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM hongbao WHERE status='ok'"
+            ).fetchone()
+            today = self.conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM hongbao WHERE status='ok' AND created_at>=?",
+                (today_ts,),
+            ).fetchone()
+            groups = self.conn.execute(
+                """
+                SELECT chatroom_name, chatroom_id, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS amt
+                FROM hongbao WHERE status='ok'
+                GROUP BY chatroom_id
+                ORDER BY amt DESC
+                LIMIT 8
+                """
+            ).fetchall()
+            days = self.conn.execute(
+                """
+                SELECT date(created_at, 'unixepoch', 'localtime') AS day,
+                       COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS amt
+                FROM hongbao WHERE status='ok'
+                GROUP BY day
+                ORDER BY day DESC
+                LIMIT 14
+                """
+            ).fetchall()
+        return {
+            "todayCount": today[0],
+            "todayAmount": today[1],
+            "todayAmountYuan": f"{int(today[1]) / 100:.2f}",
+            "totalCount": total[0],
+            "totalAmount": total[1],
+            "totalAmountYuan": f"{int(total[1]) / 100:.2f}",
+            "byGroup": [
+                {
+                    "name": row["chatroom_name"] or row["chatroom_id"],
+                    "count": row["cnt"],
+                    "amountYuan": f"{int(row['amt']) / 100:.2f}",
+                }
+                for row in groups
+            ],
+            "byDay": [
+                {
+                    "day": row["day"],
+                    "count": row["cnt"],
+                    "amountYuan": f"{int(row['amt']) / 100:.2f}",
+                }
+                for row in days
+            ],
+        }
+
+    @staticmethod
+    def _hongbao_public(row: sqlite3.Row) -> dict:
+        item = dict(row)
+        item["amountYuan"] = f"{int(item.get('amount') or 0) / 100:.2f}"
+        item["totalAmountYuan"] = f"{int(item.get('total_amount') or 0) / 100:.2f}"
+        return item
+
+    def save_friend_request(self, row: dict) -> None:
+        v1 = (row.get("v1") or "").strip()
+        if not v1:
+            return
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO friend_requests (
+                    created_at, from_wxid, from_nickname, content, v1, v2, scene, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
+                ON CONFLICT(v1) DO UPDATE SET
+                    created_at=excluded.created_at,
+                    from_wxid=excluded.from_wxid,
+                    from_nickname=excluded.from_nickname,
+                    content=excluded.content,
+                    v2=excluded.v2,
+                    scene=excluded.scene,
+                    status='pending'
+                """,
+                (
+                    int(row.get("created_at") or 0),
+                    row.get("from_wxid") or "",
+                    row.get("from_nickname") or "",
+                    row.get("content") or "",
+                    v1,
+                    row.get("v2") or "",
+                    int(row.get("scene") or 0),
+                ),
+            )
+            self.conn.commit()
+
+    def list_friend_requests(self, status: str = "pending") -> list:
+        with self.lock:
+            if status:
+                rows = self.conn.execute(
+                    "SELECT * FROM friend_requests WHERE status=? ORDER BY created_at DESC, id DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM friend_requests ORDER BY created_at DESC, id DESC LIMIT 200"
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_friend_request(self, request_id: int, status: str) -> bool:
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE friend_requests SET status=? WHERE id=?",
+                (status, int(request_id)),
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
 
 
 message_store = MessageStore(os.path.join(config.DATA_DIR, "wegram.db"))

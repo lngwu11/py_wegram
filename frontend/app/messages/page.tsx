@@ -1,26 +1,39 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "next/navigation";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { toast } from "sonner";
 import { api, wsUrl } from "@/lib/api";
 import type { Conversation, MessageItem, StatusPayload } from "@/lib/types";
-import { Suspense } from "react";
 
 function timeText(ts?: number) {
   if (!ts) return "";
   return new Date(ts * 1000).toLocaleString();
 }
 
+function readSelection() {
+  if (typeof window === "undefined") return { kind: "group" as const, peer: "" };
+  const params = new URLSearchParams(window.location.search);
+  return {
+    kind: params.get("kind") === "private" ? "private" as const : "group" as const,
+    peer: params.get("peer") || "",
+  };
+}
+
 function MessagesInner() {
-  const params = useSearchParams();
-  const kind = params.get("kind") === "private" ? "private" : "group";
-  const peer = params.get("peer") || "";
-  const client = useQueryClient();
+  const [kind, setKind] = useState<"group" | "private">("group");
+  const [peer, setPeer] = useState("");
+  useEffect(() => {
+    const next = readSelection();
+    setKind(next.kind);
+    setPeer(next.peer);
+  }, []);
   const [live, setLive] = useState<MessageItem[]>([]);
   const [older, setOlder] = useState<MessageItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
 
   const status = useQuery({ queryKey: ["status"], queryFn: () => api<StatusPayload>("/admin/api/status") });
@@ -83,11 +96,39 @@ function MessagesInner() {
     setHasMore(page.hasMore);
   }
 
-  function go(nextKind: string, nextPeer = "") {
+  function go(nextKind: "group" | "private", nextPeer = "") {
     const query = new URLSearchParams({ kind: nextKind });
     if (nextPeer) query.set("peer", nextPeer);
-    location.assign("/messages/?" + query.toString());
-    client.invalidateQueries({ queryKey: ["conversations"] });
+    window.history.replaceState(null, "", "/messages/?" + query.toString());
+    setKind(nextKind);
+    setPeer(nextPeer);
+    setDraft("");
+  }
+
+  async function sendReply(event: FormEvent) {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!peer || !text || sending) return;
+    setSending(true);
+    try {
+      await api("/admin/api/messages/send", { method: "POST", body: JSON.stringify({ peer, text }) });
+      setLive((prev) => [...prev, {
+        msg_id: `local-${Date.now()}`,
+        from_wxid: status.data?.wxid || "",
+        to_wxid: peer,
+        sender_wxid: status.data?.wxid || "",
+        sender_name: "我",
+        contact_name: "",
+        create_time: Math.floor(Date.now() / 1000),
+        text,
+      }]);
+      setDraft("");
+      toast.success("已发送");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "发送失败");
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
@@ -102,7 +143,7 @@ function MessagesInner() {
           {(peers.data || []).map((item) => (
             <button key={item.peer} onClick={() => go(kind, item.peer)} className={`block w-full border-b border-line px-4 py-3 text-left ${item.peer === peer ? "bg-moss" : ""}`}>
               <strong className="block text-sm">{item.title}</strong>
-              {kind === "group" && item.customName && <span className="text-xs text-muted">备注 {item.customName}</span>}
+              {kind === "group" && item.customName && item.groupName && item.customName !== item.groupName && <span className="text-xs text-muted">{item.groupName}</span>}
               <span className="mt-1 block truncate text-xs text-muted">{item.text}</span>
               <span className="text-[11px] text-muted">{timeText(item.create_time)} · {item.total} 条</span>
             </button>
@@ -139,6 +180,10 @@ function MessagesInner() {
                   })}
                 </div>
               </div>
+              <form onSubmit={sendReply} className="flex gap-2 border-t border-line p-3">
+                <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="回复文本消息" className="flex-1 rounded-lg border border-line px-3 py-2 text-sm" />
+                <button disabled={sending || !draft.trim()} className="rounded-lg bg-pine px-4 py-2 text-sm text-white">{sending ? "发送中" : "发送"}</button>
+              </form>
             </>
           )}
         </section>
@@ -148,9 +193,5 @@ function MessagesInner() {
 }
 
 export default function MessagesPage() {
-  return (
-    <Suspense fallback={<p className="text-sm text-muted">加载消息…</p>}>
-      <MessagesInner />
-    </Suspense>
-  );
+  return <MessagesInner />;
 }

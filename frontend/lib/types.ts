@@ -24,6 +24,7 @@ export type StatusPayload = {
   deviceId: string;
   flow: LoginFlow;
   guard?: GuardState;
+  sync?: { lastTs?: number; contacts?: string; groups?: string; running?: boolean };
 };
 
 export type MessageItem = {
@@ -53,6 +54,9 @@ export type Contact = {
   name: string;
   isGroup: boolean;
   isReceive: boolean;
+  alias?: string;
+  nickname?: string;
+  labelIds?: string;
 };
 
 export type GroupRow = {

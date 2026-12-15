@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import random
+import re
 import threading
 import traceback
 from asyncio import Queue
@@ -19,6 +20,11 @@ from utils.contact_manager import contact_manager
 from utils.group_manager import group_manager
 
 black_list = ['open_chat', 'bizlivenotify', 'qy_chat_update', 74, 'paymsg']
+
+
+def _hongbao_send_id(xml: str) -> str:
+    match = re.search(r"sendid=([^&\"'\s]+)", xml or "", re.I)
+    return match.group(1) if match else ""
 
 
 def _clip(text: str, limit: int = 200) -> str:
@@ -293,6 +299,31 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
                 (sender_wxid == config.WXID and msg_type == "revokemsg")):  # 自己撤回的消息
             return
 
+        if msg_type == 37:
+            try:
+                raw = message_info.get("Content") or ""
+                if isinstance(raw, dict):
+                    raw = str(raw)
+                v1 = (re.search(r'encryptusername="([^"]+)"', raw, re.I) or re.search(r"encryptusername='([^']+)'", raw, re.I))
+                v2 = (re.search(r'ticket="([^"]+)"', raw, re.I) or re.search(r"ticket='([^']+)'", raw, re.I))
+                scene_m = re.search(r'scene="(\d+)"', raw, re.I)
+                nick_m = re.search(r'fromnickname="([^"]*)"', raw, re.I)
+                wxid_m = re.search(r'fromusername="([^"]*)"', raw, re.I)
+                content_m = re.search(r'content="([^"]*)"', raw, re.I)
+                if v1 and v2:
+                    from admin.store import message_store
+                    message_store.save_friend_request({
+                        "created_at": int(create_time or datetime.datetime.now().timestamp()),
+                        "from_wxid": wxid_m.group(1) if wxid_m else from_wxid,
+                        "from_nickname": nick_m.group(1) if nick_m else "",
+                        "content": content_m.group(1) if content_m else "",
+                        "v1": v1.group(1),
+                        "v2": v2.group(1),
+                        "scene": int(scene_m.group(1)) if scene_m else 0,
+                    })
+            except Exception as e:
+                logger.error(f"记录好友申请失败: {e}")
+
         if msg_type == 2001 and from_wxid.endswith('@chatroom') and enabled("qhb"):
 
             # 过滤不抢的群
@@ -314,6 +345,24 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
                     notify_msg = f"{prefix} 抢红包失败 原因:{hb.get('message') or '未知'}"
                 logger.info(notify_msg)
                 wecom_send_text(notify_msg)
+                try:
+                    from admin.store import message_store
+                    message_store.save_hongbao({
+                        "created_at": int(create_time or datetime.datetime.now().timestamp()),
+                        "status": status,
+                        "send_id": _hongbao_send_id(message_info.get("Content") or ""),
+                        "chatroom_id": from_wxid,
+                        "chatroom_name": contact_name,
+                        "sender_wxid": sender_wxid,
+                        "sender_name": sender_name,
+                        "amount": (hb or {}).get("amount") or 0,
+                        "total_amount": (hb or {}).get("total_amount") or 0,
+                        "rec_num": (hb or {}).get("rec_num") or 0,
+                        "total_num": (hb or {}).get("total_num") or 0,
+                        "message": (hb or {}).get("message") or "",
+                    })
+                except Exception as e:
+                    logger.error(f"记录抢红包失败: {e}")
 
         elif msg_type == 1:
             """处理文本消息"""

@@ -77,6 +77,11 @@ async def _open_heartbeat(wxid: str) -> str:
             wechat_syncer.login_status = "online"
         except Exception:
             pass
+        try:
+            from admin.auto_sync import schedule_after_login
+            schedule_after_login()
+        except Exception:
+            pass
         return state["message"]
     message = beat.get("Message") if isinstance(beat, dict) else "开启自动心跳失败"
     state["phase"] = "heartbeat_failed"

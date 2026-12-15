@@ -4,13 +4,15 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookUser, LayoutDashboard, MessageSquare, Puzzle, Settings, Users, Menu, X } from "lucide-react";
+import { BookUser, Gift, LayoutDashboard, Menu, MessageSquare, Puzzle, Settings, UserPlus, Users, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { StatusPayload } from "@/lib/types";
 
 const NAV = [
   { href: "/", label: "概览", icon: LayoutDashboard },
   { href: "/messages/", label: "消息", icon: MessageSquare },
+  { href: "/hongbao/", label: "红包", icon: Gift },
+  { href: "/friends/", label: "好友", icon: UserPlus },
   { href: "/groups/", label: "群聊", icon: Users },
   { href: "/contacts/", label: "通讯录", icon: BookUser },
   { href: "/plugins/", label: "插件", icon: Puzzle },
@@ -33,12 +35,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
     const map: Record<string, string> = {
       home: "/",
       messages: "/messages/",
+      hongbao: "/hongbao/",
+      friends: "/friends/",
       groups: "/groups/",
       contacts: "/contacts/",
       plugins: "/plugins/",
       settings: "/settings/",
     };
-    if (map[hash]) router.replace(map[hash]);
+    const next = map[hash];
+    if (!next) return;
+    const here = location.pathname.replace(/\/$/, "") || "/";
+    const target = next.replace(/\/$/, "") || "/";
+    if (here === target) return;
+    router.replace(next + location.search);
   }, [router]);
 
   const session = useQuery({

@@ -47,6 +47,26 @@ def register(app: web.Application) -> None:
     app.router.add_post("/admin/api/heartbeat", admin_heartbeat)
     app.router.add_get("/admin/api/login/state", admin_login_state)
     app.router.add_post("/admin/api/notify/test", admin_notify_test)
+    app.router.add_get("/admin/api/hongbao", admin_hongbao)
+    app.router.add_get("/admin/api/hongbao/stats", admin_hongbao_stats)
+    app.router.add_post("/admin/api/messages/send", admin_send_message)
+    app.router.add_get("/admin/api/friends/requests", admin_friend_requests)
+    app.router.add_post("/admin/api/friends/pass", admin_friend_pass)
+    app.router.add_post("/admin/api/friends/ignore", admin_friend_ignore)
+    app.router.add_post("/admin/api/friends/search", admin_friend_search)
+    app.router.add_post("/admin/api/friends/add", admin_friend_add)
+    app.router.add_post("/admin/api/friends/remark", admin_friend_remark)
+    app.router.add_get("/admin/api/labels", admin_labels)
+    app.router.add_post("/admin/api/labels", admin_label_add)
+    app.router.add_put("/admin/api/labels/members", admin_label_members)
+    app.router.add_delete("/admin/api/labels/{label_id}", admin_label_delete)
+    app.router.add_get("/admin/api/groups/detail", admin_group_detail)
+    app.router.add_put("/admin/api/groups/announcement", admin_group_announcement)
+    app.router.add_put("/admin/api/groups/name", admin_group_name)
+    app.router.add_post("/admin/api/groups/invite", admin_group_invite)
+    app.router.add_post("/admin/api/groups/kick", admin_group_kick)
+    app.router.add_post("/admin/api/sync/all", admin_sync_all)
+    app.router.add_get("/admin/api/sync/status", admin_sync_status)
     app.router.add_get("/admin/ws/messages", admin_message_ws)
     app.router.add_get("/admin/media/{tail:.*}", admin_media)
     app.router.add_route("OPTIONS", "/admin/{tail:.*}", options_ok)
@@ -131,6 +151,7 @@ async def admin_status(_request):
         "deviceId": config.cfg.service.device_id,
         "flow": login_flow.public_state(),
         "guard": _guard_snapshot(),
+        "sync": _sync_snapshot(),
     })
 
 
@@ -175,7 +196,8 @@ async def admin_sync_contacts(_request):
 
 async def admin_contacts(request):
     keyword = (request.query.get("q") or "").strip()
-    contacts = await contact_manager.search_contacts_by_name(keyword)
+    label_id = (request.query.get("label") or "").strip()
+    contacts = await contact_manager.search_contacts_by_name(keyword, label_id)
     page = _page(request)
     size = _size(request)
     start = (page - 1) * size
@@ -211,7 +233,7 @@ async def admin_groups(request):
         contact = contact_manager.wxid_to_contact.get(chatroom_id) or {}
         profile = profiles.get(chatroom_id) or {}
         group_name = profile.get("group_name") or contact.get("name") or ""
-        custom_name = profile.get("custom_name") or contact.get("alias") or ""
+        custom_name = profile.get("custom_name") or ""
         haystack = " ".join((chatroom_id, group_name, custom_name)).lower()
         if keyword and keyword not in haystack:
             continue
@@ -270,7 +292,7 @@ async def admin_conversations(request):
             profile = profiles.get(row["peer"]) or {}
             row["groupName"] = profile.get("group_name") or row.get("contact_name") or ""
             row["customName"] = profile.get("custom_name") or ""
-            row["title"] = row["groupName"] or row["customName"] or row["peer"]
+            row["title"] = row["customName"] or row["groupName"] or row["peer"]
         else:
             row["title"] = row.get("contact_name") or row["peer"]
             row["groupName"] = ""
@@ -353,6 +375,17 @@ async def admin_login_state(_request):
     return _json(login_flow.public_state())
 
 
+async def admin_hongbao(request):
+    status = (request.query.get("status") or "").strip()
+    if status not in ("", "ok", "skipped", "failed"):
+        status = ""
+    return _json(message_store.list_hongbao(status, _page(request), _size(request, default=50)))
+
+
+async def admin_hongbao_stats(_request):
+    return _json(message_store.hongbao_stats())
+
+
 async def admin_notify_test(_request):
     from utils.wecom_notify import send_text
 
@@ -368,6 +401,301 @@ def _guard_snapshot() -> dict:
         return snapshot()
     except Exception:
         return {"recovering": False, "lastTrigger": 0}
+
+
+def _sync_snapshot() -> dict:
+    try:
+        from admin.auto_sync import snapshot
+        return snapshot()
+    except Exception:
+        return {"lastTs": 0, "contacts": "", "groups": "", "running": False}
+
+
+def _ok_861(result) -> bool:
+    return isinstance(result, dict) and bool(result.get("Success"))
+
+
+async def admin_send_message(request):
+    body = await request.json()
+    peer = (body.get("peer") or "").strip()
+    text = (body.get("text") or "").strip()
+    if not peer or not text:
+        return _json({"ok": False, "message": "缺少会话或内容"}, status=400)
+    from utils import call_wechat_api
+    result = await call_wechat_api.send_text(peer, text)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "发送失败"
+        return _json({"ok": False, "message": message or "发送失败"}, status=502)
+    return _json({"ok": True})
+
+
+async def admin_friend_requests(request):
+    status = (request.query.get("status") or "pending").strip()
+    if status == "all":
+        status = ""
+    return _json({"items": message_store.list_friend_requests(status)})
+
+
+async def admin_friend_pass(request):
+    body = await request.json()
+    request_id = int(body.get("id") or 0)
+    items = message_store.list_friend_requests("pending")
+    item = next((row for row in items if int(row["id"]) == request_id), None)
+    if not item:
+        return _json({"ok": False, "message": "申请不存在"}, status=404)
+    result = await wechat_api("USER_PASS", {
+        "Wxid": config.WXID,
+        "V1": item["v1"],
+        "V2": item["v2"],
+        "Scene": int(item.get("scene") or 0),
+    }, timeout=12)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "通过失败"
+        return _json({"ok": False, "message": message or "通过失败"}, status=502)
+    message_store.update_friend_request(request_id, "accepted")
+    return _json({"ok": True})
+
+
+async def admin_friend_ignore(request):
+    body = await request.json()
+    request_id = int(body.get("id") or 0)
+    if not message_store.update_friend_request(request_id, "ignored"):
+        return _json({"ok": False, "message": "申请不存在"}, status=404)
+    return _json({"ok": True})
+
+
+async def admin_friend_search(request):
+    body = await request.json()
+    keyword = (body.get("keyword") or "").strip()
+    if not keyword:
+        return _json({"ok": False, "message": "请输入微信号/手机号"}, status=400)
+    result = await wechat_api("USER_SEARCH", {
+        "Wxid": config.WXID,
+        "ToUserName": keyword,
+        "FromScene": 0,
+        "SearchScene": 1,
+    }, timeout=12)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "搜索失败"
+        return _json({"ok": False, "message": message or "搜索失败"}, status=502)
+    return _json({"ok": True, "data": result.get("Data")})
+
+
+async def admin_friend_add(request):
+    body = await request.json()
+    v1 = (body.get("v1") or "").strip()
+    v2 = (body.get("v2") or "").strip()
+    verify = (body.get("verify") or "").strip()
+    scene = int(body.get("scene") or 3)
+    if not v1:
+        return _json({"ok": False, "message": "缺少 V1"}, status=400)
+    result = await wechat_api("USER_ADD", {
+        "Wxid": config.WXID,
+        "V1": v1,
+        "V2": v2,
+        "Opcode": 2,
+        "Scene": scene,
+        "VerifyContent": verify,
+    }, timeout=12)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "发送申请失败"
+        return _json({"ok": False, "message": message or "发送申请失败"}, status=502)
+    return _json({"ok": True})
+
+
+async def admin_friend_remark(request):
+    body = await request.json()
+    to_wxid = (body.get("wxid") or "").strip()
+    remark = (body.get("remark") or "").strip()
+    if not to_wxid:
+        return _json({"ok": False, "message": "缺少 wxid"}, status=400)
+    result = await wechat_api("USER_REMARK", {
+        "Wxid": config.WXID,
+        "ToWxid": to_wxid,
+        "Remarks": remark,
+    }, timeout=12)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "备注失败"
+        return _json({"ok": False, "message": message or "备注失败"}, status=502)
+    await contact_manager.load_contacts()
+    contact = contact_manager.wxid_to_contact.get(to_wxid)
+    if contact:
+        contact["alias"] = remark
+        if remark:
+            contact["name"] = remark
+        await contact_manager._save_contacts()
+    return _json({"ok": True})
+
+
+async def admin_labels(_request):
+    result = await wechat_api("LABEL_LIST", query_params={"wxid": config.WXID}, timeout=10)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "获取标签失败"
+        return _json({"ok": False, "message": message or "获取标签失败", "items": []}, status=502)
+    data = result.get("Data") or {}
+    items = data.get("LabelPairList") or data.get("labelPairList") or []
+    rows = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        rows.append({
+            "id": str(item.get("LabelID") or item.get("labelID") or item.get("LabelId") or ""),
+            "name": item.get("LabelName") or item.get("labelName") or "",
+        })
+    return _json({"items": rows})
+
+
+async def admin_label_add(request):
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    if not name:
+        return _json({"ok": False, "message": "标签名为空"}, status=400)
+    result = await wechat_api("LABEL_ADD", {"Wxid": config.WXID, "LabelName": name}, timeout=10)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "创建失败"
+        return _json({"ok": False, "message": message or "创建失败"}, status=502)
+    return _json({"ok": True, "data": result.get("Data")})
+
+
+async def admin_label_members(request):
+    body = await request.json()
+    label_id = str(body.get("labelId") or "").strip()
+    wxids = body.get("wxids") or []
+    if isinstance(wxids, str):
+        wxids = [x.strip() for x in wxids.split(",") if x.strip()]
+    if not label_id or not wxids:
+        return _json({"ok": False, "message": "缺少标签或联系人"}, status=400)
+    result = await wechat_api("LABEL_UPDATE_LIST", {
+        "Wxid": config.WXID,
+        "LabelID": label_id,
+        "ToWxids": ",".join(wxids),
+    }, timeout=12)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "更新失败"
+        return _json({"ok": False, "message": message or "更新失败"}, status=502)
+    await contact_manager.load_contacts()
+    for wxid in wxids:
+        contact = contact_manager.wxid_to_contact.get(wxid)
+        if not contact:
+            continue
+        ids = [x for x in str(contact.get("labelIds") or "").split(",") if x]
+        if label_id not in ids:
+            ids.append(label_id)
+        contact["labelIds"] = ",".join(ids)
+    await contact_manager._save_contacts()
+    return _json({"ok": True})
+
+
+async def admin_label_delete(request):
+    label_id = request.match_info["label_id"]
+    result = await wechat_api("LABEL_DELETE", {"Wxid": config.WXID, "LabelID": label_id}, timeout=10)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "删除失败"
+        return _json({"ok": False, "message": message or "删除失败"}, status=502)
+    return _json({"ok": True})
+
+
+async def admin_group_detail(request):
+    chatroom_id = (request.query.get("id") or "").strip()
+    if not chatroom_id:
+        return _json({"ok": False, "message": "缺少群 id"}, status=400)
+    result = await wechat_api("GROUP_INFO_DETAIL", {"Wxid": config.WXID, "QID": chatroom_id}, timeout=10)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "获取失败"
+        return _json({"ok": False, "message": message or "获取失败"}, status=502)
+    data = result.get("Data") or {}
+    return _json({
+        "ok": True,
+        "announcement": data.get("Announcement") or "",
+        "editor": data.get("AnnouncementEditor") or "",
+        "publishTime": data.get("AnnouncementPublishTime") or 0,
+        "raw": data,
+    })
+
+
+async def admin_group_announcement(request):
+    body = await request.json()
+    chatroom_id = (body.get("id") or "").strip()
+    content = body.get("content") or ""
+    if not chatroom_id:
+        return _json({"ok": False, "message": "缺少群 id"}, status=400)
+    result = await wechat_api("GROUP_SET_ANNOUNCEMENT", {
+        "Wxid": config.WXID,
+        "QID": chatroom_id,
+        "Content": content,
+    }, timeout=12)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "设置失败"
+        return _json({"ok": False, "message": message or "设置失败"}, status=502)
+    return _json({"ok": True})
+
+
+async def admin_group_name(request):
+    body = await request.json()
+    chatroom_id = (body.get("id") or "").strip()
+    name = (body.get("name") or "").strip()
+    if not chatroom_id or not name:
+        return _json({"ok": False, "message": "缺少群 id 或名称"}, status=400)
+    result = await wechat_api("GROUP_SET_NAME", {
+        "Wxid": config.WXID,
+        "QID": chatroom_id,
+        "Content": name,
+    }, timeout=12)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "改名失败"
+        return _json({"ok": False, "message": message or "改名失败"}, status=502)
+    from admin.db import remember_group_name
+    remember_group_name(chatroom_id, name)
+    return _json({"ok": True})
+
+
+async def admin_group_invite(request):
+    body = await request.json()
+    chatroom_id = (body.get("id") or "").strip()
+    wxids = body.get("wxids") or []
+    if isinstance(wxids, str):
+        wxids = [x.strip() for x in wxids.split(",") if x.strip()]
+    if not chatroom_id or not wxids:
+        return _json({"ok": False, "message": "缺少群或成员"}, status=400)
+    result = await wechat_api("GROUP_INVITE", {
+        "Wxid": config.WXID,
+        "ChatRoomName": chatroom_id,
+        "ToWxids": ",".join(wxids),
+    }, timeout=15)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "邀请失败"
+        return _json({"ok": False, "message": message or "邀请失败"}, status=502)
+    await group_manager.update_group_member(chatroom_id)
+    return _json({"ok": True})
+
+
+async def admin_group_kick(request):
+    body = await request.json()
+    chatroom_id = (body.get("id") or "").strip()
+    wxids = body.get("wxids") or []
+    if isinstance(wxids, str):
+        wxids = [x.strip() for x in wxids.split(",") if x.strip()]
+    if not chatroom_id or not wxids:
+        return _json({"ok": False, "message": "缺少群或成员"}, status=400)
+    result = await wechat_api("GROUP_DEL_MEMBER", {
+        "Wxid": config.WXID,
+        "ChatRoomName": chatroom_id,
+        "ToWxids": ",".join(wxids),
+    }, timeout=15)
+    if not _ok_861(result):
+        message = result.get("Message") if isinstance(result, dict) else "移除失败"
+        return _json({"ok": False, "message": message or "移除失败"}, status=502)
+    await group_manager.update_group_member(chatroom_id)
+    return _json({"ok": True})
+
+
+async def admin_sync_all(_request):
+    from admin.auto_sync import run_once
+    return _json(await run_once("manual"))
+
+
+async def admin_sync_status(_request):
+    return _json(_sync_snapshot())
 
 
 async def admin_message_ws(request):

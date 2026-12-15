@@ -65,6 +65,20 @@ export default function OverviewPage() {
             <dt className="text-muted">心跳</dt><dd>{beat.data?.lastHeartbeat || data?.lastHeartbeat || "无"}</dd>
             <dt className="text-muted">自动恢复</dt>
             <dd>{data?.guard?.recovering ? "进行中" : "空闲"}</dd>
+            <dt className="text-muted">资料同步</dt>
+            <dd>
+              {data?.sync?.lastTs
+                ? new Date((data.sync.lastTs || 0) * 1000).toLocaleString()
+                : "尚未同步"}
+              <button
+                className="ml-2 text-pine"
+                onClick={() => act(async () => {
+                  await api("/admin/api/sync/all", { method: "POST", body: "{}" });
+                }, "已触发同步")}
+              >
+                立即同步
+              </button>
+            </dd>
           </dl>
         </section>
         <section className="rounded-2xl border border-line bg-card p-5">

@@ -196,20 +196,26 @@ class GroupMemberManager:
             if not contacts:
                 failed += len(batch)
                 continue
-            for index, room_id in enumerate(batch):
-                contact = contacts[index] if index < len(contacts) else None
+            by_id = {}
+            for contact in contacts:
+                if not isinstance(contact, dict):
+                    continue
+                username = _text(contact.get("UserName"))
+                if username:
+                    by_id[username] = contact
+            for room_id in batch:
+                contact = by_id.get(room_id)
                 if not isinstance(contact, dict):
                     failed += 1
                     continue
-                username = _text(contact.get("UserName")) or room_id
                 nickname = _text(contact.get("NickName"))
                 remark = _text(contact.get("Remark"))
                 if nickname:
-                    remember_group_name(username, nickname)
+                    remember_group_name(room_id, nickname)
                     updated += 1
                 else:
                     failed += 1
-                set_custom_name(username, remark)
+                set_custom_name(room_id, remark)
         return {"ok": failed < len(ids), "updated": updated, "failed": failed, "total": len(ids)}
 
     def get_chatroom_list(self) -> List[str]:

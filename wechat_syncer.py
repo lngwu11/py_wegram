@@ -224,6 +224,8 @@ async def run_server():
         await site.start()
 
         session_guard.start()
+        from admin import auto_sync
+        auto_sync.start()
 
         logger.info(f"✅ 微信消息服务启动, 端口: {PORT}, 路径: /msg/SyncMessage/{WXID}")
         logger.info(f"✅ 管理页面: http://127.0.0.1:{PORT}/")
@@ -236,6 +238,8 @@ async def run_server():
             logger.info("⚠️ 服务正在关闭...")
         finally:
             await session_guard.stop()
+            from admin import auto_sync
+            auto_sync.stop()
             await runner.cleanup()
 
     except OSError as e:

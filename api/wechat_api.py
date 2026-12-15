@@ -45,8 +45,22 @@ class WeChatAPIPaths:
     # 群聊
     GROUP_QUIT = "/Group/Quit"
     GROUP_INFO = "/Group/GetChatRoomInfo"
+    GROUP_INFO_DETAIL = "/Group/GetChatRoomInfoDetail"
     GROUP_REMARK = "/Group/SetChatRoomRemarks"
     GROUP_MEMBER = "/Group/GetChatRoomMemberDetail"
+    GROUP_SET_NAME = "/Group/SetChatRoomName"
+    GROUP_SET_ANNOUNCEMENT = "/Group/SetChatRoomAnnouncement"
+    GROUP_INVITE = "/Group/InviteChatRoomMember"
+    GROUP_DEL_MEMBER = "/Group/DelChatRoomMember"
+
+    # 标签
+    LABEL_LIST = "/Label/GetList"
+    LABEL_ADD = "/Label/Add"
+    LABEL_UPDATE_LIST = "/Label/UpdateList"
+    LABEL_DELETE = "/Label/Delete"
+
+    # 初始化同步
+    NEW_INIT = "/Login/Newinit"
 
     # 工具
     GET_IMAGE_CDN = "/Tools/CdnDownloadImage"
