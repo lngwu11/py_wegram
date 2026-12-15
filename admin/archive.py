@@ -1,6 +1,6 @@
 import asyncio
 import os
-from typing import Tuple
+from typing import Optional, Tuple
 
 from loguru import logger
 
@@ -39,7 +39,16 @@ def summarize(msg_type, content, push_content: str) -> Tuple[str, str, str]:
             cdn = video.get("cdnvideourl") or video.get("cdnthumburl") or ""
             text = push or "[视频]"
         elif isinstance(emoji, dict) and emoji:
-            text = push or "[表情]"
+            kind = "emoji"
+            cdn = emoji.get("cdnurl") or emoji.get("encrypturl") or emoji.get("thumburl") or ""
+            if isinstance(cdn, str):
+                cdn = cdn.replace("&amp;", "&")
+            # 留给下载任务；列表摘要仍用 push / 描述
+            desc = emoji.get("desc") or emoji.get("en_desc") or ""
+            if isinstance(desc, dict):
+                desc = ""
+            desc = str(desc).strip()
+            text = push or (f"[{desc}]" if desc else "[表情]")
         elif isinstance(appmsg, dict):
             app_type = str(appmsg.get("type") or "")
             title = appmsg.get("title") or ""
@@ -49,9 +58,10 @@ def summarize(msg_type, content, push_content: str) -> Tuple[str, str, str]:
             if app_type == "6":
                 text = push or (f"[文件] {title}" if title else "[文件]")
             elif app_type == "57":
-                text = push or (f"[引用] {title}" if title else "[引用]")
+                # 回复正文；被引用内容由前端 rich 卡片展示
+                text = title or push or "[引用]"
             elif app_type in ("5", "33", "36"):
-                text = push or (f"[链接] {title}" if title else "[链接]")
+                text = (f"[链接] {title}" if title else (push or "[链接]"))
             elif title:
                 text = push or title
             else:
@@ -171,6 +181,49 @@ async def archive_names(msg_id, contact_name: str, sender_name: str) -> None:
     })
 
 
+async def _download_emoji(msg_id: str, content: dict, create_time=0) -> Optional[str]:
+    """表情优先直拉 cdnurl，落到 chat_emojis。"""
+    import aiohttp
+    from urllib.parse import unquote
+
+    msg = (content or {}).get("msg") or {}
+    emoji = msg.get("emoji") if isinstance(msg, dict) else None
+    if not isinstance(emoji, dict):
+        return None
+    url = emoji.get("cdnurl") or emoji.get("encrypturl") or emoji.get("thumburl") or ""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    url = unquote(url.replace("&amp;", "&").strip())
+    md5 = (emoji.get("md5") or str(msg_id))[:64]
+    save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_emojis"), create_time)
+    os.makedirs(save_dir, exist_ok=True)
+    # 扩展名从 URL 猜，默认 gif
+    ext = "gif"
+    lower = url.lower()
+    for candidate in ("png", "jpg", "jpeg", "webp", "gif"):
+        if f".{candidate}" in lower:
+            ext = "jpg" if candidate == "jpeg" else candidate
+            break
+    path = os.path.join(save_dir, f"{md5}.{ext}")
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        return path
+    timeout = aiohttp.ClientTimeout(total=20)
+    headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://wx.qq.com/"}
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url, headers=headers) as resp:
+            if resp.status != 200:
+                logger.warning(f"表情下载失败 msg_id={msg_id} status={resp.status}")
+                return None
+            data = await resp.read()
+    if not data or len(data) < 16:
+        return None
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
+    return path
+
+
 async def _download_media(msg_id: str, kind: str, from_wxid: str, content: dict, create_time=0) -> None:
     try:
         if kind == "image":
@@ -178,15 +231,19 @@ async def _download_media(msg_id: str, kind: str, from_wxid: str, content: dict,
             result = await chunked_download(
                 "GET_IMAGE", msg_id, from_wxid, content, "img", "png", save_dir
             )
+            ok, path = _as_path(result)
         elif kind == "video":
             save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_videos"), create_time)
             result = await chunked_download(
                 "GET_VIDEO", msg_id, from_wxid, content, "videomsg", "mp4", save_dir,
                 max_bytes=config.cfg.media.max_video_bytes,
             )
+            ok, path = _as_path(result)
+        elif kind == "emoji":
+            path = await _download_emoji(msg_id, content, create_time)
+            ok = bool(path)
         else:
             return
-        ok, path = _as_path(result)
         if not ok:
             logger.warning(f"媒体下载未成功 msg_id={msg_id} kind={kind}")
             return

@@ -376,6 +376,18 @@ class MessageStore:
         item = dict(row)
         media = item.get("media_path") or ""
         item["mediaUrl"] = ("/admin/media/" + media.replace("\\", "/")) if media else ""
+        try:
+            from admin.message_rich import build_rich
+            rich = build_rich(
+                item.get("msg_type"),
+                item.get("raw_xml") or "",
+                item.get("text") or "",
+                item.get("mediaUrl") or "",
+            )
+            if rich:
+                item["rich"] = rich
+        except Exception:
+            pass
         item.pop("raw_xml", None)
         return item
 

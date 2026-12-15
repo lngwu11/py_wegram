@@ -15,6 +15,7 @@ export type GuardState = {
 
 export type StatusPayload = {
   wxid: string;
+  avatar?: string;
   baseurl: string;
   port: number;
   callback: string;
@@ -34,6 +35,19 @@ export type StatusPayload = {
   };
 };
 
+export type MessageRich = {
+  kind: "emoji" | "link" | "quote" | string;
+  text?: string;
+  desc?: string;
+  url?: string;
+  mediaUrl?: string;
+  md5?: string;
+  title?: string;
+  thumb?: string;
+  author?: string;
+  ref?: string;
+};
+
 export type MessageItem = {
   msg_id: string;
   from_wxid: string;
@@ -45,6 +59,7 @@ export type MessageItem = {
   text: string;
   mediaUrl?: string;
   avatar?: string;
+  rich?: MessageRich;
 };
 
 export type Conversation = {

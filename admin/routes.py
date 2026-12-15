@@ -143,8 +143,20 @@ async def admin_status(_request):
     import wechat_handler
     import wechat_syncer
 
+    self_wxid = config.cfg.service.wxid or config.WXID or ""
+    self_avatar = ""
+    try:
+        await contact_manager.load_contacts()
+        me = contact_manager.wxid_to_contact.get(self_wxid) or {}
+        if not (me.get("avatarLink") or "").strip():
+            me = await contact_manager.ensure_self_profile() or me
+        self_avatar = _contact_avatar(self_wxid) if self_wxid else ""
+    except Exception:
+        self_avatar = ""
+
     return _json({
         "wxid": config.cfg.service.wxid,
+        "avatar": self_avatar,
         "baseurl": config.cfg.service.baseurl,
         "port": config.cfg.service.port,
         "callback": f"/msg/SyncMessage/{config.WXID}",
@@ -411,9 +423,17 @@ async def admin_group_members(request):
 async def _enrich_message_avatars(items: list, peer: str = "") -> list:
     """补消息发送者头像：群成员缓存 → 缺则向 wechat861 拉一次写通讯录。"""
     chatroom_id = peer if peer.endswith("@chatroom") else ""
+    self_wxid = (config.cfg.service.wxid or config.WXID or "").strip()
     missing = []
     seen = set()
     hint_dirty = False
+
+    # 本人不在好友列表：先保证本人头像可用
+    if self_wxid:
+        me = contact_manager.wxid_to_contact.get(self_wxid) or {}
+        if not (me.get("avatarLink") or "").strip():
+            await contact_manager.ensure_self_profile()
+
     for item in items:
         sender = item.get("sender_wxid") or ""
         remote = _resolve_avatar_remote(sender, chatroom_id)
@@ -432,7 +452,10 @@ async def _enrich_message_avatars(items: list, peer: str = "") -> list:
     # 单页最多补几个，避免打开会话卡死（企微带上 chatroom 更容易出头像）
     budget = 8
     for wxid in missing[:budget]:
-        await contact_manager.refresh_placeholder_contact(wxid, chatroom=chatroom_id)
+        if self_wxid and wxid == self_wxid:
+            await contact_manager.ensure_self_profile(force=True)
+        else:
+            await contact_manager.refresh_placeholder_contact(wxid, chatroom=chatroom_id)
     if hint_dirty:
         try:
             await contact_manager._save_contacts()
@@ -892,6 +915,7 @@ async def admin_media(request):
     allowed = [
         os.path.realpath(os.path.join(config.ROOT, "chat_images")),
         os.path.realpath(os.path.join(config.ROOT, "chat_videos")),
+        os.path.realpath(os.path.join(config.ROOT, "chat_emojis")),
         os.path.realpath(os.path.join(config.ROOT, "avatars")),
     ]
     if not any(full == root or full.startswith(root + os.sep) for root in allowed):

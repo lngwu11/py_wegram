@@ -6,13 +6,16 @@ from typing import Dict, Optional
 
 from loguru import logger
 
+import config
 from admin.db import import_json_once, load_contacts, replace_contacts
 from api import wechat_contacts
+from api.wechat_api import wechat_api
 from api.wechat_contacts import is_placeholder_avatar
 
 # 占位名刷新冷却，避免同一 wxid 被列表/消息反复打爆 USER_INFO
 _PLACEHOLDER_REFRESH_COOLDOWN = 600
 _last_placeholder_refresh: Dict[str, float] = {}
+_last_self_profile_refresh = 0.0
 
 
 def is_placeholder_name(name: str, wxid: str = "") -> bool:
@@ -314,6 +317,88 @@ class ContactManager:
         if name and is_placeholder_name(existing.get("name") or "", wxid):
             existing["name"] = name
         return True
+
+    async def ensure_self_profile(self, force: bool = False) -> Optional[Dict]:
+        """登录号不在好友列表里，用 GetContractProfile 补本人昵称/头像。"""
+        global _last_self_profile_refresh
+        wxid = (config.WXID or config.cfg.service.wxid or "").strip()
+        if not wxid:
+            return None
+        await self.load_contacts()
+        existing = self.wxid_to_contact.get(wxid)
+        has_avatar = bool((existing or {}).get("avatarLink") or "") and not is_placeholder_avatar(
+            (existing or {}).get("avatarLink") or ""
+        )
+        now = time.time()
+        if existing and has_avatar and not force:
+            return existing
+        if not force and now - _last_self_profile_refresh < _PLACEHOLDER_REFRESH_COOLDOWN and existing:
+            return existing
+        _last_self_profile_refresh = now
+
+        try:
+            result = await wechat_api("GET_PROFILE", {"Wxid": wxid}, timeout=8)
+        except Exception as e:
+            logger.warning(f"本人资料拉取失败: {e}")
+            return existing
+        if not isinstance(result, dict) or not result.get("Success"):
+            return existing
+
+        data = result.get("Data") or {}
+        user_info = data.get("userInfo") or data.get("UserInfo") or {}
+        user_ext = data.get("userInfoExt") or data.get("UserInfoExt") or {}
+        if not isinstance(user_info, dict):
+            user_info = {}
+        if not isinstance(user_ext, dict):
+            user_ext = {}
+
+        nick = user_info.get("NickName") or user_info.get("nickName") or ""
+        if isinstance(nick, dict):
+            nick = nick.get("string") or nick.get("String") or nick.get("_text") or ""
+        nick = str(nick or "").strip()
+        avatar = (
+            user_ext.get("BigHeadImgUrl")
+            or user_ext.get("bigHeadImgUrl")
+            or user_ext.get("SmallHeadImgUrl")
+            or user_ext.get("smallHeadImgUrl")
+            or ""
+        )
+        avatar = str(avatar or "").strip()
+        if is_placeholder_avatar(avatar):
+            avatar = ""
+
+        if not nick and not avatar:
+            return existing
+
+        if existing is None:
+            contact = {
+                "name": nick or wxid,
+                "wxId": wxid,
+                "chatId": -9999999999,
+                "isGroup": False,
+                "isReceive": True,
+                "alias": "",
+                "nickname": nick,
+                "labelIds": "",
+                "avatarLink": avatar,
+            }
+            self.contacts.append(contact)
+            self.wxid_to_contact[wxid] = contact
+            existing = contact
+            logger.info(f"本人资料已写入通讯录 name={nick} avatar={'yes' if avatar else 'no'}")
+        else:
+            if nick:
+                existing["name"] = nick
+                existing["nickname"] = nick
+            if avatar:
+                existing["avatarLink"] = avatar
+            logger.info(f"本人资料已更新 name={existing.get('name')} avatar={'yes' if existing.get('avatarLink') else 'no'}")
+
+        try:
+            await self._save_contacts()
+        except Exception as e:
+            logger.error(f"本人资料写库失败: {e}")
+        return existing
 
     async def get_wxid_by_chatid(self, chat_id):
         """异步通过chatId获取wxId"""

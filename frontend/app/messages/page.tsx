@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
+import { MessageBody } from "@/components/message-body";
 import { api, wsUrl } from "@/lib/api";
 import type { Conversation, MessageItem, StatusPayload } from "@/lib/types";
 
@@ -170,6 +171,25 @@ function MessagesInner() {
     const socket = new WebSocket(wsUrl());
     socket.onmessage = (event) => {
       const payload = JSON.parse(event.data);
+      if (payload.event === "media" && payload.msgId && payload.mediaUrl) {
+        const patch = (row: MessageItem) =>
+          row.msg_id === payload.msgId
+            ? {
+                ...row,
+                mediaUrl: payload.mediaUrl,
+                rich:
+                  row.rich?.kind === "emoji"
+                    ? { ...row.rich, url: payload.mediaUrl, mediaUrl: payload.mediaUrl }
+                    : row.rich,
+              }
+            : row;
+        setLive((prev) => prev.map(patch));
+        setOlder((prev) => prev.map(patch));
+        client.setQueryData<{ items: MessageItem[]; hasMore: boolean }>(["messages", peerRef.current], (old) =>
+          old ? { ...old, items: (old.items || []).map(patch) } : old
+        );
+        return;
+      }
       if (payload.event !== "message" || !payload.item) return;
       const item = payload.item as MessageItem;
       const selfWxid = status.data?.wxid || "";
@@ -271,7 +291,7 @@ function MessagesInner() {
         contact_name: "",
         create_time: Math.floor(Date.now() / 1000),
         text,
-        avatar: "",
+        avatar: status.data?.avatar || "",
       }]);
       setDraft("");
       toast.success("已发送");
@@ -342,6 +362,7 @@ function MessagesInner() {
                   {virtual.getVirtualItems().map((row) => {
                     const item = items[row.index];
                     const mine = !!status.data?.wxid && item.sender_wxid === status.data.wxid;
+                    const avatarSrc = (mine && status.data?.avatar) ? (item.avatar || status.data.avatar) : item.avatar;
                     return (
                       <article
                         key={item.msg_id}
@@ -352,8 +373,8 @@ function MessagesInner() {
                       >
                         <div className={`flex gap-2 ${mine ? "flex-row-reverse" : ""}`}>
                           <Avatar
-                            src={item.avatar}
-                            label={item.sender_name || item.sender_wxid || "?"}
+                            src={avatarSrc}
+                            label={mine ? "我" : (item.sender_name || item.sender_wxid || "?")}
                             size={34}
                             className="mt-0.5"
                           />
@@ -361,14 +382,9 @@ function MessagesInner() {
                             <div className="text-xs text-muted">
                               {item.sender_name || item.sender_wxid} · {timeText(item.create_time)}
                             </div>
-                            {item.text && (
-                              <p className={`mt-1 inline-block rounded-xl px-3 py-2 text-left text-sm whitespace-pre-wrap ${mine ? "bg-moss" : "bg-[#f2ebe0]"}`}>
-                                {item.text}
-                              </p>
-                            )}
-                            {item.mediaUrl && (/\.(png|jpg|jpeg|gif|webp)$/i.test(item.mediaUrl)
-                              ? <a href={item.mediaUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block"><img alt="" src={item.mediaUrl} className="max-h-48 rounded-lg" /></a>
-                              : <a className="mt-1 inline-block text-sm text-pine" href={item.mediaUrl} target="_blank" rel="noreferrer">打开文件</a>)}
+                            <div className="mt-1">
+                              <MessageBody item={item} mine={mine} />
+                            </div>
                           </div>
                         </div>
                       </article>
