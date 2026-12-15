@@ -4,7 +4,7 @@ import config
 from utils import call_wechat_api
 
 
-_WXID_KEYS = ("wxid", "Wxid", "userName", "UserName")
+_WXID_KEYS = ("wxid", "Wxid", "userName", "UserName", "UserName_", "string")
 
 state = {
     "phase": "idle",
@@ -16,12 +16,26 @@ state = {
 }
 
 
+def _looks_like_wxid(value: str) -> bool:
+    value = (value or "").strip()
+    if not value or len(value) < 2 or len(value) > 64:
+        return False
+    if value.startswith("wxid_"):
+        return True
+    # 自定义微信号 / 早期账号（如 lngwu11），排除明显非账号字段
+    if "@" in value or "://" in value or " " in value:
+        return False
+    if value.isdigit():
+        return False
+    return value.replace("_", "").replace("-", "").isalnum()
+
+
 def _find_wxid(obj: Any) -> str:
     if isinstance(obj, dict):
         for key in _WXID_KEYS:
             value = obj.get(key)
-            if isinstance(value, str) and value.startswith("wxid_"):
-                return value
+            if isinstance(value, str) and _looks_like_wxid(value):
+                return value.strip()
         for value in obj.values():
             found = _find_wxid(value)
             if found:
@@ -58,6 +72,11 @@ async def _open_heartbeat(wxid: str) -> str:
         state["message"] = "登录成功，已开启自动心跳"
         state["qrBase64"] = ""
         state["needCode"] = False
+        try:
+            import wechat_syncer
+            wechat_syncer.login_status = "online"
+        except Exception:
+            pass
         return state["message"]
     message = beat.get("Message") if isinstance(beat, dict) else "开启自动心跳失败"
     state["phase"] = "heartbeat_failed"
@@ -118,7 +137,7 @@ async def check_qr() -> dict:
         return public_state()
     result = await call_wechat_api.login_check_qr(uuid)
     if not isinstance(result, dict):
-        state["message"] = "检测二维码失败"
+        state["message"] = "检测扫码失败"
         return public_state()
     if result.get("Code") == -3:
         ticket = result.get("Data")
@@ -127,19 +146,31 @@ async def check_qr() -> dict:
         state["phase"] = "need_code"
         state["message"] = result.get("Message") or "请提交验证码"
         return public_state()
-    if result.get("Success") and "登录成功" in (result.get("Message") or ""):
+    # CheckSecManualAuth 成功文案为「登录成功」；兼容 Message 含登录成功
+    msg = result.get("Message") or ""
+    if result.get("Success") and ("登录成功" in msg):
         wxid = _find_wxid(result.get("Data")) or config.cfg.service.wxid
         if wxid:
             apply_wxid(wxid)
         await _open_heartbeat(wxid)
         return public_state()
+    # 等待中：wechat861 对 status=0/1 也返回 Success=true、Message=成功，需看 Data.status
     status = _scan_status(result)
+    if status == 2 and result.get("Success"):
+        # 极少数序列化下 Message 不含「登录成功」但 status 已是确认
+        wxid = _find_wxid(result.get("Data")) or config.cfg.service.wxid
+        if wxid:
+            apply_wxid(wxid)
+        await _open_heartbeat(wxid)
+        return public_state()
     if status == 1:
+        state["phase"] = "scan"
         state["message"] = "已扫码，等待手机确认"
     elif status == 0:
+        state["phase"] = "scan"
         state["message"] = "等待扫码"
     else:
-        state["message"] = result.get("Message") or "等待扫码"
+        state["message"] = msg or "等待扫码"
     return public_state()
 
 

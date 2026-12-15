@@ -2,7 +2,6 @@ import asyncio
 import datetime
 import random
 import threading
-import time
 import traceback
 from asyncio import Queue
 from typing import Dict, Any, Optional
@@ -10,11 +9,11 @@ from typing import Dict, Any, Optional
 from loguru import logger
 
 import config
-import httpapi
 from api import wechat_contacts, wechat_tenpay
 from config import LOCALE as locale
 from plugins.registry import enabled, get_config
-from utils import message_formatter, caichengyu, call_wechat_api, filehelper
+from utils import message_formatter, caichengyu, filehelper
+from utils.wecom_notify import send_text as wecom_send_text
 from admin.archive import archive_incoming, archive_names
 from utils.contact_manager import contact_manager
 from utils.group_manager import group_manager
@@ -298,15 +297,23 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
 
             # 过滤不抢的群
             if all(name not in contact_name for name in (get_config("qhb").get("blacklist") or [])):
-                notify_msg = f"收到来自群[{contact_name}]-[{sender_name}]的红包"
-                httpapi.do_post(
-                    config.cfg.ntfy_url,
-                    json={"msgtype": "text", "text": {"content": notify_msg}},
-                )
-                # 自动抢红包
-                time.sleep(random.randint(1, 5))
+                await asyncio.sleep(random.randint(1, 5))
                 logger.warning("~~~~~抢hb~~~~~~~")
-                await wechat_tenpay.auto_hong_bao(from_wxid, message_info['Content'])
+                hb = await wechat_tenpay.auto_hong_bao(from_wxid, message_info['Content'])
+                status = (hb or {}).get("status") or "failed"
+                prefix = f"群[{contact_name}]-[{sender_name}]"
+                if status == "ok":
+                    notify_msg = (
+                        f"{prefix} 抢红包成功 "
+                        f"金额:{hb.get('amount_yuan')}/{hb.get('total_amount_yuan')}元 "
+                        f"已领:{hb.get('rec_num')}/{hb.get('total_num')}个"
+                    )
+                elif status == "skipped":
+                    notify_msg = f"{prefix} 红包已跳过 原因:{hb.get('message') or '未知'}"
+                else:
+                    notify_msg = f"{prefix} 抢红包失败 原因:{hb.get('message') or '未知'}"
+                logger.info(notify_msg)
+                wecom_send_text(notify_msg)
 
         elif msg_type == 1:
             """处理文本消息"""

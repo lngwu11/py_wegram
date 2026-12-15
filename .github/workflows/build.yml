@@ -35,6 +35,18 @@ jobs:
         with:
           python-version: "3.11"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
+          if (Test-Path ..\web) { Remove-Item ..\web -Recurse -Force }
+          Copy-Item ..\frontend\out ..\web -Recurse
+
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
@@ -52,8 +64,8 @@ jobs:
             "wegram.exe",
             "_internal",
             "_internal/web/index.html",
-            "_internal/web/app.js",
-            "_internal/web/style.css",
+            "_internal/web/_next",
+            "_internal/web_legacy/index.html",
             "config.example.yaml",
             "logs",
             "data"

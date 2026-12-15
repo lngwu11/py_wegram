@@ -197,7 +197,49 @@ function loginBadge(login) {
     return { text: "未知", cls: "unknown" };
 }
 
+let qrPollTimer = null;
+
+function stopQrPoll() {
+    if (qrPollTimer) {
+        clearInterval(qrPollTimer);
+        qrPollTimer = null;
+    }
+}
+
+function startQrPoll(seq) {
+    stopQrPoll();
+    let ticks = 0;
+    qrPollTimer = setInterval(async () => {
+        if (!alive(seq)) {
+            stopQrPoll();
+            return;
+        }
+        ticks += 1;
+        if (ticks > 90) {
+            stopQrPoll();
+            return;
+        }
+        try {
+            const flow = await api("/admin/api/login/check", { method: "POST", body: "{}" });
+            if (!alive(seq)) return;
+            const phase = flow.phase || "";
+            if (phase === "online" || phase === "need_code" || phase === "failed" || phase === "heartbeat_failed") {
+                stopQrPoll();
+                show();
+                return;
+            }
+            const phaseNode = app.querySelector(".kv li:nth-child(5) span");
+            if (phaseNode) {
+                phaseNode.textContent = `${flow.phase || ""} ${flow.message || ""}`.trim();
+            }
+        } catch (_err) {
+            /* 轮询失败不打断，可手动点「检测扫码」 */
+        }
+    }, 2000);
+}
+
 async function renderHome(seq) {
+    stopQrPoll();
     const status = await api("/admin/api/status");
     if (!alive(seq)) return;
     const flow = status.flow || {};
@@ -227,7 +269,7 @@ async function renderHome(seq) {
                 <button id="btn-beat">开启自动心跳</button>
                 <button class="ghost" id="btn-refresh">刷新</button>
             </div>
-            ${flow.qrBase64 ? `<img class="qr" alt="登录二维码" src="${flow.qrBase64}">` : `<p class="hint spaced">二次登录失败后，在这里扫码。</p>`}
+            ${flow.qrBase64 ? `<img class="qr" alt="登录二维码" src="${flow.qrBase64}">` : `<p class="hint spaced">二次登录失败后，在这里扫码。取码后会自动轮询扫码状态。</p>`}
             ${flow.needCode ? `<div class="row"><input id="code" type="text" placeholder="验证码"><button id="btn-code">提交验证码</button></div>` : ""}
             </div>
         </section>
@@ -243,8 +285,12 @@ async function renderHome(seq) {
     });
     document.getElementById("btn-twice").onclick = () => runLogin("/admin/api/login/twice");
     document.getElementById("btn-qr").onclick = async () => {
-        await api("/admin/api/login/qr", { method: "POST", body: JSON.stringify({ deviceId: document.getElementById("device-id").value.trim() }) });
-        show();
+        try {
+            await api("/admin/api/login/qr", { method: "POST", body: JSON.stringify({ deviceId: document.getElementById("device-id").value.trim() }) });
+            await show();
+        } catch (error) {
+            app.querySelector("#qr-box .hint") && (app.querySelector("#qr-box .hint").textContent = error.message);
+        }
     };
     document.getElementById("btn-check").onclick = () => runLogin("/admin/api/login/check");
     document.getElementById("btn-beat").onclick = () => runLogin("/admin/api/heartbeat");
@@ -255,10 +301,17 @@ async function renderHome(seq) {
             show();
         };
     }
+    if (flow.phase === "scan" && flow.qrBase64) {
+        startQrPoll(seq);
+    }
 }
 
 async function runLogin(url) {
-    await api(url, { method: "POST", body: "{}" });
+    try {
+        await api(url, { method: "POST", body: "{}" });
+    } catch (error) {
+        console.error(error);
+    }
     show();
 }
 

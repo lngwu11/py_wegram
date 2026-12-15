@@ -72,6 +72,7 @@ ROOT = app_dir()
 CONFIG_PATH = os.path.join(ROOT, "config.yaml")
 DATA_DIR = os.path.join(ROOT, "data")
 WEB_DIR = resource_dir("web")
+WEB_LEGACY_DIR = resource_dir("web_legacy")
 
 
 def load_config(file_path: str) -> Config:

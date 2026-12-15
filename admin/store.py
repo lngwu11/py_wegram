@@ -113,14 +113,21 @@ class MessageStore:
             rows = self.conn.execute(sql, (self_wxid,)).fetchall()
         return [dict(row) for row in rows]
 
-    def list_for_peer(self, peer: str, limit: int = 80) -> list:
+    def list_for_peer(self, peer: str, limit: int = 80, before_time: int = 0, before_id: str = "") -> dict:
         limit = min(max(limit, 1), 200)
         if str(peer).endswith("@chatroom"):
             where = "from_wxid = ?"
-            args = [peer]
+            args: list = [peer]
         else:
             where = "(from_wxid = ? OR to_wxid = ?) AND from_wxid NOT LIKE '%@chatroom'"
             args = [peer, peer]
+        if before_time:
+            if before_id:
+                where += " AND (create_time < ? OR (create_time = ? AND msg_id < ?))"
+                args.extend([before_time, before_time, before_id])
+            else:
+                where += " AND create_time < ?"
+                args.append(before_time)
         sql = f"""
             SELECT * FROM (
                 SELECT * FROM messages WHERE {where}
@@ -129,8 +136,12 @@ class MessageStore:
             ) ORDER BY create_time ASC, msg_id ASC
         """
         with self.lock:
-            rows = self.conn.execute(sql, args + [limit]).fetchall()
-        return [self._public_row(row) for row in rows]
+            rows = list(self.conn.execute(sql, args + [limit + 1]).fetchall())
+        # 内层按时间倒序多取 1 条，外层升序后最旧的一条是溢出项
+        has_more = len(rows) > limit
+        if has_more:
+            rows = rows[1:]
+        return {"items": [self._public_row(row) for row in rows], "hasMore": has_more}
 
     def list_messages(self, page: int = 1, size: int = 30, keyword: str = "") -> dict:
         page = max(page, 1)

@@ -25,7 +25,10 @@ a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[(str(ROOT / "web"), "web")],
+    datas=[
+        (str(ROOT / "web"), "web"),
+        (str(ROOT / "web_legacy"), "web_legacy"),
+    ],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

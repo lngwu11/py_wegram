@@ -58,6 +58,10 @@ class WeChatAPIPaths:
 
     # 支付
     AUTO_HONGBAO = "/TenPay/AutoHongBao"
+    GET_ENCRYPT_INFO = "/TenPay/GetEncryptInfo"
+    RECEIVE_WXHB = "/TenPay/Receivewxhb"
+    QRYDETAIL_WXHB = "/TenPay/Qrydetailwxhb"
+    OPEN_WXHB = "/TenPay/Openwxhb"
 
     @classmethod
     def get_path(cls, name: str) -> Optional[str]:

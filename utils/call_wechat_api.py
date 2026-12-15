@@ -15,10 +15,8 @@ async def send_text(to_wxid: str, text: str) -> any:
 
 
 async def auto_heart_beat(wxid: str) -> any:
-    payload = {
-        "wxid": wxid,
-    }
-    return await wechat_api("AUTO_HEART_BEAT", payload)
+    # wechat861 AutoHeartBeat 用 query 读 wxid（c.GetString），不能放 JSON body
+    return await wechat_api("AUTO_HEART_BEAT", query_params={"wxid": wxid})
 
 
 async def auto_heart_beat_log(wxid: str, timeout: int = 5) -> any:

@@ -17,8 +17,11 @@ def _json(data, status=200):
 
 
 def register(app: web.Application) -> None:
-    app.router.add_get("/", index_page)
-    app.router.add_static("/web/", config.WEB_DIR, show_index=False)
+    next_dir = os.path.join(config.WEB_DIR, "_next")
+    if os.path.isdir(next_dir):
+        app.router.add_static("/_next/", next_dir, show_index=False)
+    if os.path.isdir(config.WEB_LEGACY_DIR):
+        app.router.add_static("/legacy/", config.WEB_LEGACY_DIR, show_index=True)
     app.router.add_get("/admin/api/session", session_info)
     app.router.add_post("/admin/api/login", admin_sign_in)
     app.router.add_post("/admin/api/logout", admin_sign_out)
@@ -43,6 +46,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/admin/api/login/code", admin_login_code)
     app.router.add_post("/admin/api/heartbeat", admin_heartbeat)
     app.router.add_get("/admin/api/login/state", admin_login_state)
+    app.router.add_post("/admin/api/notify/test", admin_notify_test)
     app.router.add_get("/admin/ws/messages", admin_message_ws)
     app.router.add_get("/admin/media/{tail:.*}", admin_media)
     app.router.add_route("OPTIONS", "/admin/{tail:.*}", options_ok)
@@ -52,9 +56,34 @@ async def options_ok(_request):
     return web.Response(status=204)
 
 
-async def index_page(_request):
-    path = os.path.join(config.WEB_DIR, "index.html")
-    return web.FileResponse(path)
+def _safe_file(root: str, *parts: str) -> str:
+    base = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(base, *parts))
+    if full != base and not full.startswith(base + os.sep):
+        return ""
+    return full if os.path.isfile(full) else ""
+
+
+async def serve_frontend(request):
+    """Next 静态导出：/messages/ → messages/index.html。"""
+    rel = request.path.lstrip("/")
+    if rel.startswith(("admin/", "msg/", "_next/", "legacy/")) or rel in ("health", "admin", "msg"):
+        return _json({"ok": False, "message": "未找到"}, status=404)
+    root = config.WEB_DIR
+    if not rel or rel == "index.html":
+        target = _safe_file(root, "index.html")
+    else:
+        target = (
+            _safe_file(root, rel)
+            or _safe_file(root, rel, "index.html")
+            or _safe_file(root, rel + ".html")
+        )
+    if target:
+        return web.FileResponse(target)
+    missing = _safe_file(root, "404.html")
+    if missing:
+        return web.FileResponse(missing, status=404)
+    return _json({"ok": False, "message": "页面不存在"}, status=404)
 
 
 async def session_info(request):
@@ -74,6 +103,7 @@ async def admin_sign_in(request):
     username = str(body.get("username") or "")
     password = str(body.get("password") or "")
     if not auth.check_password(username, password):
+        auth.note_login_fail(ip)
         return _json({"ok": False, "message": "账号或密码错误"}, status=401)
     return auth.attach(_json({"ok": True}), auth.issue())
 
@@ -100,6 +130,7 @@ async def admin_status(_request):
         "queue": wechat_handler.message_processor.get_queue_size(),
         "deviceId": config.cfg.service.device_id,
         "flow": login_flow.public_state(),
+        "guard": _guard_snapshot(),
     })
 
 
@@ -129,6 +160,8 @@ async def admin_put_config(request):
     for key in ("ntfy_url", "media"):
         if key in body:
             raw[key] = body[key]
+    if "device_id" in body:
+        raw.setdefault("service", {})["device_id"] = str(body.get("device_id") or "").strip()
     try:
         config.save_raw_config(raw)
     except Exception as e:
@@ -258,7 +291,14 @@ async def admin_group_members(request):
 async def admin_messages(request):
     peer = (request.query.get("peer") or "").strip()
     if peer:
-        return _json({"peer": peer, "items": message_store.list_for_peer(peer, _size(request, default=80))})
+        before_time = 0
+        try:
+            before_time = int(request.query.get("before") or 0)
+        except ValueError:
+            before_time = 0
+        before_id = (request.query.get("before_id") or "").strip()
+        page = message_store.list_for_peer(peer, _size(request, default=40), before_time, before_id)
+        return _json({"peer": peer, **page})
     page = _page(request)
     size = _size(request)
     keyword = (request.query.get("q") or "").strip()
@@ -311,6 +351,23 @@ async def admin_heartbeat(_request):
 
 async def admin_login_state(_request):
     return _json(login_flow.public_state())
+
+
+async def admin_notify_test(_request):
+    from utils.wecom_notify import send_text
+
+    ok = send_text("Wegram 测试推送")
+    if not ok:
+        return _json({"ok": False, "message": "推送失败，请检查 Webhook"}, status=502)
+    return _json({"ok": True})
+
+
+def _guard_snapshot() -> dict:
+    try:
+        from admin.session_guard import snapshot
+        return snapshot()
+    except Exception:
+        return {"recovering": False, "lastTrigger": 0}
 
 
 async def admin_message_ws(request):

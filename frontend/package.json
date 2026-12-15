@@ -1,0 +1,25 @@
+{
+  "name": "wegram-web",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "node ./scripts/build.mjs"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.90.12",
+    "@tanstack/react-virtual": "^3.13.12",
+    "lucide-react": "^0.562.0",
+    "next": "^15.5.9",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "sonner": "^2.0.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.18",
+    "@types/node": "^22.19.3",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "tailwindcss": "^4.1.18",
+    "typescript": "^5.9.3"
+  }
+}

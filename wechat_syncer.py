@@ -6,7 +6,8 @@ from typing import Any, Dict, Set
 from aiohttp import web
 from loguru import logger
 
-from admin.routes import admin_auth_middleware, register
+from admin.routes import admin_auth_middleware, register, serve_frontend
+from admin import session_guard
 from config import WXID, PORT
 from wechat_handler import process_callback_message
 
@@ -54,21 +55,16 @@ async def login_check(callback_data):
     """异步登录检测"""
     global login_status
 
-    current_message = callback_data.get('Message')
+    current_message = callback_data.get('Message') or ""
 
-    # tg_user_id = get_user_id()
-    if current_message == "用户可能退出":
-        # 只有当上一次状态不是离线时才发送离线提示
+    if current_message == "用户可能退出" or "用户可能退出" in current_message:
         if login_status != "offline":
-            # await telegram_sender.send_text(tg_user_id, locale.common("offline"))
             login_status = "offline"
+            await session_guard.on_offline("callback")
         return {"success": True, "message": "用户可能退出"}
 
     else:
-        # 当前不是离线状态
-        # 如果上一次是离线状态，发送上线提示
         if login_status == "offline":
-            # await telegram_sender.send_text(tg_user_id, locale.common("online"))
             pass
         login_status = "online"
         return {"success": True, "message": "正常状态"}
@@ -211,6 +207,8 @@ async def create_app():
         return web.json_response({"status": "healthy", "service": "wx2tg"})
 
     app.router.add_get("/health", health_check)
+    app.router.add_get("/", serve_frontend)
+    app.router.add_get("/{tail:.*}", serve_frontend)
 
     return app
 
@@ -225,6 +223,8 @@ async def run_server():
         site = web.TCPSite(runner, '0.0.0.0', PORT)
         await site.start()
 
+        session_guard.start()
+
         logger.info(f"✅ 微信消息服务启动, 端口: {PORT}, 路径: /msg/SyncMessage/{WXID}")
         logger.info(f"✅ 管理页面: http://127.0.0.1:{PORT}/")
 
@@ -235,6 +235,7 @@ async def run_server():
         except asyncio.CancelledError:
             logger.info("⚠️ 服务正在关闭...")
         finally:
+            await session_guard.stop()
             await runner.cleanup()
 
     except OSError as e:

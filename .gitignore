@@ -7,3 +7,6 @@ data/
 *.imported
 build/
 dist/
+frontend/node_modules/
+frontend/.next/
+frontend/out/

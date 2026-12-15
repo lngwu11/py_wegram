@@ -11,7 +11,8 @@ WINDOW = 60
 SESSION_TTL = 12 * 60 * 60
 
 _sessions = {}
-_login_at = {}
+_login_fail = {}
+_FAIL_LIMIT = 8
 
 
 def client_ip(request) -> str:
@@ -19,12 +20,18 @@ def client_ip(request) -> str:
 
 
 def allow_login(ip: str) -> bool:
+    """只按失败次数限流，成功登录不占额度。"""
     now = time.monotonic()
-    last = _login_at.get(ip)
-    if last is not None and now - last < WINDOW:
-        return False
-    _login_at[ip] = now
-    return True
+    recent = [t for t in _login_fail.get(ip, []) if now - t < WINDOW]
+    _login_fail[ip] = recent
+    return len(recent) < _FAIL_LIMIT
+
+
+def note_login_fail(ip: str) -> None:
+    now = time.monotonic()
+    recent = [t for t in _login_fail.get(ip, []) if now - t < WINDOW]
+    recent.append(now)
+    _login_fail[ip] = recent
 
 
 def configured() -> bool:
