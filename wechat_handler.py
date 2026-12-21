@@ -253,9 +253,11 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
         if from_wxid.endswith('@app'):
             from_wxid = "service_notification"
 
-        # 处理群聊消息格式
+        # 处理群聊消息格式（兼容 \n 与 \r\n）
         if from_wxid.endswith('@chatroom'):
-            if ':\n' in content:
+            if isinstance(content, str):
+                content = content.replace('\r\n', '\n')
+            if isinstance(content, str) and ':\n' in content:
                 sender_part, content_part = content.split('\n', 1)
                 sender_wxid = sender_part.rstrip(':')
                 content = content_part
@@ -278,16 +280,25 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
         if msg_type == 51:
             msg_type = "open_chat"
 
-        # 处理非文本消息
-        if msg_type != 1 and msg_type != 10000 and isinstance(content, str):
-            content = message_formatter.xml_to_json(content)
-            if isinstance(content, dict):
-                if msg_type == 49:  # App消息
-                    msg_type = int(content['msg']['appmsg']['type'])
-                elif msg_type == 50:  # 通话信息
-                    msg_type = content['voipmsg']['type']
-                elif msg_type == 10002:  # 系统信息
-                    msg_type = content['sysmsg']['type']
+        # 处理非文本消息：仅在内容像 XML 时解析；纯文本直接保留
+        if (
+            msg_type not in (1, 10000, "open_chat")
+            and isinstance(content, str)
+            and "<" in content
+            and ">" in content
+        ):
+            parsed = message_formatter.xml_to_json(content)
+            if isinstance(parsed, dict):
+                content = parsed
+                try:
+                    if msg_type == 49:  # App消息
+                        msg_type = int(content['msg']['appmsg']['type'])
+                    elif msg_type == 50:  # 通话信息
+                        msg_type = content['voipmsg']['type']
+                    elif msg_type == 10002:  # 系统信息
+                        msg_type = content['sysmsg']['type']
+                except Exception as e:
+                    logger.warning(f"解析消息子类型失败: {e}")
 
         skip_archive = (
             from_wxid.endswith('@placeholder_foldgroup')
@@ -318,9 +329,9 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
             msg_time = datetime.datetime.fromtimestamp(int(create_time)).strftime("%Y-%m-%d %H:%M:%S")
             preview = format_log_content(msg_type, content, push_content)
             logger.info(
-                f"收到消息: 类型:{locale.type(msg_type)} 时间:{msg_time} "
-                f"来自:{contact_name}[{from_wxid}] 发送者:{sender_name}[{sender_wxid}] "
-                f"内容:{preview}"
+                f"【{locale.type(msg_type)}】{msg_time} "
+                f"{contact_name}[{from_wxid}]/{sender_name}[{sender_wxid}]:"
+                f"{preview}"
             )
 
         # ========== 早期过滤不需要处理的消息 ==========

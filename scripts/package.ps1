@@ -23,7 +23,7 @@ if (-not (Test-Path (Join-Path $Out "wegram.exe"))) {
     throw "missing dist\wegram\wegram.exe"
 }
 
-Copy-Item (Join-Path $Root "config.example.yaml") (Join-Path $Out "config.example.yaml") -Force
+Copy-Item (Join-Path $Root ".env.example") (Join-Path $Out ".env.example") -Force
 foreach ($d in @("logs", "data")) {
     New-Item -ItemType Directory -Path (Join-Path $Out $d) -Force | Out-Null
 }

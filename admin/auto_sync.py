@@ -1,10 +1,8 @@
-"""登录后与定时同步通讯录、群名。
+"""通讯录 / 群名同步（仅手动触发，无定时任务、登录后也不自动同步）。
 
-注意：不在 Wegram 启动时立刻同步；也不调用空 synckey 的 NEW_INIT，
-避免 wechat861 回放离线消息造成“启动后一直灌消息”。
+注意：不调用空 synckey 的 NEW_INIT，避免协议服务回放离线消息造成“启动后一直灌消息”。
 """
 
-import asyncio
 import time
 from typing import Optional
 
@@ -13,8 +11,6 @@ from loguru import logger
 from utils.contact_manager import contact_manager
 from utils.group_manager import group_manager
 
-_INTERVAL = 6 * 3600
-_task: Optional[asyncio.Task] = None
 _busy = False
 _last: dict = {"ts": 0, "contacts": "", "groups": "", "reason": "", "message": ""}
 
@@ -27,11 +23,12 @@ def snapshot() -> dict:
         "running": _busy,
         "reason": _last.get("reason") or "",
         "message": _last.get("message") or "",
+        "timerEnabled": False,
     }
 
 
 async def run_once(reason: str = "manual") -> dict:
-    """同步通讯录与群名。仅手动 / 登录后 / 定时触发，启动瞬间不跑。"""
+    """同步通讯录与群名。仅管理页手动触发。"""
     global _busy
     if _busy:
         return {"ok": False, "message": "同步进行中，请稍候", "snapshot": snapshot()}
@@ -40,7 +37,6 @@ async def run_once(reason: str = "manual") -> dict:
     _last["message"] = "正在同步通讯录与群名…"
     logger.info(f"auto_sync 开始 reason={reason}")
     try:
-        # 故意不调用 NEW_INIT（空 synckey 会触发离线消息回放）
         _last["message"] = "正在同步通讯录…"
         contacts = await contact_manager.sync_from_wechat()
         _last["message"] = "正在同步群名…"
@@ -61,39 +57,16 @@ async def run_once(reason: str = "manual") -> dict:
             _last["message"] = ""
 
 
-async def _loop():
-    # 启动后先等待一个完整周期，不在进程起来后立刻同步
-    while True:
-        await asyncio.sleep(_INTERVAL)
-        try:
-            await run_once("timer")
-        except Exception as e:
-            logger.error(f"auto_sync 失败: {e}")
-
-
-def start() -> Optional[asyncio.Task]:
-    global _task
-    if _task and not _task.done():
-        return _task
-    _task = asyncio.create_task(_loop())
-    logger.info(f"auto_sync 已启动（首次定时同步约 {_INTERVAL // 3600} 小时后，启动时不同步）")
-    return _task
+def start() -> Optional[object]:
+    """保留接口兼容；已取消定时同步。"""
+    logger.info("auto_sync 定时任务已关闭，仅保留手动同步")
+    return None
 
 
 def stop() -> None:
-    global _task
-    if _task and not _task.done():
-        _task.cancel()
-    _task = None
+    return
 
 
 def schedule_after_login() -> None:
-    asyncio.create_task(_after_login())
-
-
-async def _after_login():
-    await asyncio.sleep(3)
-    try:
-        await run_once("login")
-    except Exception as e:
-        logger.error(f"登录后同步失败: {e}")
+    """登录后不再自动同步通讯录。"""
+    return

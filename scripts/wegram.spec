@@ -10,7 +10,6 @@ for pkg in ("admin", "api", "utils", "plugins"):
     hiddenimports += collect_submodules(pkg)
 
 hiddenimports += [
-    "yaml",
     "loguru",
     "aiohttp",
     "pydantic",

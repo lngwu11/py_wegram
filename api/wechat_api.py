@@ -15,6 +15,7 @@ class WeChatAPIPaths:
     GET_PROFILE = "/User/GetContractProfile"
     AUTO_HEART_BEAT = "/Login/AutoHeartBeat"
     AUTO_HEART_BEAT_LOG = "/Login/AutoHeartBeatLog"
+    IS_AUTO_HEART_BEAT_ENABLED = "/Login/IsAutoHeartBeatEnabled"
     TWICE_LOGIN = "/Login/LoginTwiceAutoAuth"
     LOGIN_GET_QR = "/Login/LoginGetQR"
     LOGIN_CHECK_QR = "/Login/LoginCheckQR"

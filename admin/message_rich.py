@@ -57,7 +57,8 @@ def _parse_dict(raw_xml: str) -> Optional[dict]:
     raw = (raw_xml or "").strip()
     if not raw:
         return None
-    data = message_formatter.xml_to_json(raw)
+    # 展示层重复解析，失败时静默回退到正则提取
+    data = message_formatter.xml_to_json(raw, quiet=True)
     return data if isinstance(data, dict) else None
 
 

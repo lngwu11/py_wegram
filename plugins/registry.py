@@ -7,7 +7,7 @@ from admin.db import connection, lock
 _cache = {}
 
 
-def _seed_from_yaml() -> None:
+def _seed_from_config() -> None:
     ccy = config.cfg.ccy.model_dump()
     ccy_enabled = bool(ccy.pop("enable", False))
     qhb = config.cfg.qhb.model_dump()
@@ -29,7 +29,7 @@ def load() -> None:
     with lock():
         rows = connection().execute("SELECT id, name, enabled, config_json FROM plugins").fetchall()
     if not rows:
-        _seed_from_yaml()
+        _seed_from_config()
         with lock():
             rows = connection().execute("SELECT id, name, enabled, config_json FROM plugins").fetchall()
     _cache = {

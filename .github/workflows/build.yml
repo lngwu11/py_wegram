@@ -71,7 +71,7 @@ jobs:
             "_internal/web/index.html",
             "_internal/web/_next",
             "_internal/web_legacy/index.html",
-            "config.example.yaml",
+            ".env.example",
             "logs",
             "data"
           )

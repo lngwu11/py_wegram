@@ -8,6 +8,7 @@ from loguru import logger
 
 from admin.routes import admin_auth_middleware, register, serve_frontend
 from admin import session_guard
+import config
 from config import WXID, PORT
 from wechat_handler import process_callback_message
 
@@ -224,11 +225,10 @@ async def run_server():
         await site.start()
 
         session_guard.start()
-        from admin import auto_sync
-        auto_sync.start()
 
         logger.info(f"✅ 微信消息服务启动, 端口: {PORT}, 路径: /msg/SyncMessage/{WXID}")
         logger.info(f"✅ 管理页面: http://127.0.0.1:{PORT}/")
+        logger.info(f"✅ 协议服务: {config.BASE_URL}")
 
         # 保持服务运行
         try:
@@ -238,8 +238,6 @@ async def run_server():
             logger.info("⚠️ 服务正在关闭...")
         finally:
             await session_guard.stop()
-            from admin import auto_sync
-            auto_sync.stop()
             await runner.cleanup()
 
     except OSError as e:

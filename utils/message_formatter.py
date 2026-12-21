@@ -2,19 +2,75 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
+from typing import Optional
 
 from loguru import logger
 
+# 未转义的 &（微信 XML / CDN URL 里很常见）
+_BARE_AMP = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)")
+_GROUP_PREFIX = re.compile(r"^[^:\n]{1,80}:\r?\n(?=\s*<)")
+
+
+def _looks_like_xml(text: str) -> bool:
+    return "<" in text and ">" in text
+
+
+def normalize_wechat_xml(xml_string: str) -> str:
+    """把微信消息内容整理成可被 ElementTree 解析的 XML。"""
+    text = (xml_string or "").strip().lstrip("\ufeff")
+    if not text:
+        return ""
+
+    # 群消息偶发残留 "发送者:\n<xml>"
+    text = _GROUP_PREFIX.sub("", text, count=1).strip()
+
+    # 前面若还有非 XML 前缀，从第一个标签开始截取
+    start = text.find("<")
+    if start > 0:
+        text = text[start:]
+
+    if text.startswith("<?xml"):
+        parts = text.split("?>", 1)
+        text = parts[1].strip() if len(parts) > 1 else text
+
+    # 微信常在属性/文本里直接放 &，需先转成实体
+    text = _BARE_AMP.sub("&amp;", text)
+    return text
+
+
+def _parse_xml_root(xml_string: str, quiet: bool = False):
+    if not isinstance(xml_string, str):
+        return None
+    raw = xml_string.strip()
+    if not raw or not _looks_like_xml(raw):
+        return None
+
+    candidates = [normalize_wechat_xml(raw)]
+    # 兜底：原始内容本身已合法时也能直接过
+    if raw not in candidates:
+        candidates.append(raw.lstrip("\ufeff").strip())
+
+    last_err: Optional[Exception] = None
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            return ET.fromstring(candidate)
+        except Exception as e:
+            last_err = e
+
+    if not quiet and last_err is not None:
+        preview = raw.replace("\n", "\\n")[:60]
+        logger.warning(f"解析 XML 失败: {last_err}; preview={preview!r}")
+    return None
+
 
 # 解析XML内容
-def xml_to_json(xml_string, as_string=False):
+def xml_to_json(xml_string, as_string=False, quiet=False):
     try:
-        # 处理XML声明
-        if xml_string.startswith('<?xml'):
-            xml_string = xml_string.split('?>', 1)[1]
-
-        # 解析 XML 字符串
-        root = ET.fromstring(xml_string)
+        root = _parse_xml_root(xml_string, quiet=quiet)
+        if root is None:
+            return None
 
         # 递归函数，将 XML 元素转换为字典
         def element_to_dict(element):
@@ -59,18 +115,16 @@ def xml_to_json(xml_string, as_string=False):
             return json_data
 
     except Exception as e:
-        logger.error(f"解析 XML 时出错: {e}")
+        if not quiet:
+            logger.warning(f"解析 XML 时出错: {e}")
         return None
 
 
-def xml_to_obj(xml_string):
+def xml_to_obj(xml_string, quiet=False):
     try:
-        # 处理XML声明
-        if xml_string.startswith('<?xml'):
-            xml_string = xml_string.split('?>', 1)[1]
-
-        # 解析 XML 字符串
-        root = ET.fromstring(xml_string)
+        root = _parse_xml_root(xml_string, quiet=quiet)
+        if root is None:
+            return None
 
         # 递归函数，将 XML 元素转换为字典
         def element_to_dict(element):
@@ -136,7 +190,8 @@ def xml_to_obj(xml_string):
         return obj
 
     except Exception as e:
-        logger.error(f"解析 XML 时出错: {e}")
+        if not quiet:
+            logger.warning(f"解析 XML 时出错: {e}")
         return None
 
 

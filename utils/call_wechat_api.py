@@ -15,7 +15,7 @@ async def send_text(to_wxid: str, text: str) -> any:
 
 
 async def auto_heart_beat(wxid: str) -> any:
-    # wechat861 AutoHeartBeat 用 query 读 wxid（c.GetString），不能放 JSON body
+    # AutoHeartBeat 用 query 读 wxid（c.GetString），不能放 JSON body
     return await wechat_api("AUTO_HEART_BEAT", query_params={"wxid": wxid})
 
 
@@ -26,15 +26,24 @@ async def auto_heart_beat_log(wxid: str, timeout: int = 5) -> any:
     return await wechat_api("AUTO_HEART_BEAT_LOG", query_params=params, timeout=timeout)
 
 
+async def is_auto_heartbeat_enabled(wxid: str, timeout: int = 5) -> any:
+    """查询 AutoHeartBeatEnabled:<wxid> 是否仍开启（失败停机后为 false）。"""
+    return await wechat_api(
+        "IS_AUTO_HEART_BEAT_ENABLED",
+        query_params={"wxid": wxid},
+        timeout=timeout,
+    )
+
+
 async def twice_login(wxid: str) -> any:
     return await wechat_api("TWICE_LOGIN", query_params={"wxid": wxid})
 
 
-async def login_get_qr(device_id: str, device_name: str = "") -> any:
+async def login_get_qr(device_id: str = "", device_name: str = "") -> any:
     body = {
         "Proxy": {"ProxyIp": "", "ProxyUser": "", "ProxyPassword": ""},
-        "DeviceID": device_id,
-        "DeviceName": device_name,
+        "DeviceID": device_id or "",
+        "DeviceName": device_name or "",
         "LoginType": "",
     }
     return await wechat_api("LOGIN_GET_QR", body)

@@ -118,7 +118,7 @@ async def admin_sign_in(request):
     if not auth.allow_login(ip):
         return _json({"ok": False, "message": "登录失败，请稍后再试"}, status=429)
     if not auth.configured():
-        return _json({"ok": False, "message": "请先在 config.yaml 填写 admin.username 和 admin.password"}, status=403)
+        return _json({"ok": False, "message": "请先在 .env 填写 ADMIN_USERNAME 和 ADMIN_PASSWORD"}, status=403)
     try:
         body = await request.json()
     except Exception:
