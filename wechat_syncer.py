@@ -77,12 +77,13 @@ async def process_callback_data(callback_data: Dict[str, Any]) -> Dict[str, Any]
         # 检查是否在线
         await login_check(callback_data)
 
-        # 检查是否无新消息
-        if callback_data.get('Message') != "成功":
+        data = callback_data.get('Data') if isinstance(callback_data.get('Data'), dict) else {}
+        add_msgs = data.get('AddMsgs') or []
+
+        # 当前 wechat881：有新消息时 Message=成功；无消息时 Message=当前未有新消息
+        if callback_data.get('Message') != "成功" and not add_msgs:
             return {"success": True, "message": "无新消息"}
 
-        # 获取消息列表
-        add_msgs = callback_data.get('Data', {}).get('AddMsgs', [])
         if not add_msgs:
             return {"success": True, "message": "无消息"}
 
@@ -130,13 +131,26 @@ async def handle_message(request):
                 status=400
             )
 
-        # 读取请求体
+        # 读取请求体。长连接旧逻辑可能发来空 POST，直接忽略。
+        raw = await request.read()
+        if not raw:
+            return web.json_response({"success": True, "message": "空回调已忽略"})
         try:
-            callback_data = await request.json()
+            callback_data = json.loads(raw)
         except json.JSONDecodeError:
-            return web.json_response(
-                {"success": False, "message": "JSON格式错误"},
-                status=400
+            # msgpush=false 时旧逻辑会 POST 时间戳文本，直接忽略
+            return web.json_response({"success": True, "message": "非JSON回调已忽略"})
+        add_msgs = []
+        if isinstance(callback_data, dict):
+            data = callback_data.get("Data") or {}
+            if isinstance(data, dict):
+                add_msgs = data.get("AddMsgs") or []
+        msg_count = len(add_msgs) if isinstance(add_msgs, list) else 0
+        if msg_count:
+            logger.info(
+                "回调 message={} msgs={}",
+                callback_data.get("Message") if isinstance(callback_data, dict) else "",
+                msg_count,
             )
 
         # 立即响应，避免重试

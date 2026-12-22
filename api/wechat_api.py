@@ -15,7 +15,8 @@ class WeChatAPIPaths:
     GET_PROFILE = "/User/GetContractProfile"
     AUTO_HEART_BEAT = "/Login/AutoHeartBeat"
     AUTO_HEART_BEAT_LOG = "/Login/AutoHeartBeatLog"
-    IS_AUTO_HEART_BEAT_ENABLED = "/Login/IsAutoHeartBeatEnabled"
+    HEART_BEAT_SILENT = "/Login/HeartBeatSilent"
+    CLOSE_AUTO_HEART_BEAT = "/Login/CloseAutoHeartBeat"
     TWICE_LOGIN = "/Login/LoginTwiceAutoAuth"
     LOGIN_GET_QR = "/Login/LoginGetQR"
     LOGIN_CHECK_QR = "/Login/LoginCheckQR"
@@ -68,7 +69,6 @@ class WeChatAPIPaths:
     GET_IMAGE = "/Tools/DownloadImg"
     GET_VIDEO = "/Tools/DownloadVideo"
     GET_FILE = "/Tools/DownloadFile"
-    GET_EMOJI = "/Tools/EmojiDownload"
     GET_VOICE = "/Tools/DownloadVoice"
 
     # 支付

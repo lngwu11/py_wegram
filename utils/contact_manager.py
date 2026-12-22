@@ -337,7 +337,8 @@ class ContactManager:
         _last_self_profile_refresh = now
 
         try:
-            result = await wechat_api("GET_PROFILE", {"Wxid": wxid}, timeout=8)
+            # GetContractProfile 只读 query wxid，JSON body 不会被控制器解析
+            result = await wechat_api("GET_PROFILE", query_params={"wxid": wxid}, timeout=8)
         except Exception as e:
             logger.warning(f"本人资料拉取失败: {e}")
             return existing

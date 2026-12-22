@@ -1,4 +1,4 @@
-"""登录失效检测与自动恢复：查 AutoHeartBeatEnabled → 二次登录 → 推码企微 → 轮询扫码。"""
+"""登录失效检测与自动恢复：查 AutoHeartBeatLog → 二次登录 → 推码企微 → 轮询扫码。"""
 
 import asyncio
 import time
@@ -152,7 +152,7 @@ async def _recover(source: str) -> None:
 
 
 async def _watch_heartbeat_enabled() -> None:
-    """定时查询 AutoHeartBeatEnabled:<wxid> 是否仍存在。"""
+    """定时根据 AutoHeartBeatLog 判断自动心跳是否仍开启。"""
     global _expect_heartbeat
     while True:
         try:
@@ -179,7 +179,7 @@ async def _watch_heartbeat_enabled() -> None:
             # enabled=false：仅在此前期望心跳开启时判定为失败停机
             if not _expect_heartbeat:
                 continue
-            logger.warning("session_guard 检测到 AutoHeartBeatEnabled 已关闭，触发恢复")
+            logger.warning("session_guard 检测到自动心跳已停止，触发恢复")
             try:
                 import wechat_syncer
                 if wechat_syncer.login_status != "offline":
@@ -190,7 +190,7 @@ async def _watch_heartbeat_enabled() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(f"session_guard AutoHeartBeatEnabled 检测失败: {e}")
+            logger.error(f"session_guard 自动心跳检测失败: {e}")
 
 
 def snapshot() -> dict:
@@ -209,7 +209,7 @@ def start() -> Optional[asyncio.Task]:
         return _task
     _task = asyncio.create_task(_watch_heartbeat_enabled())
     logger.info(
-        f"session_guard 已启动（每 {_CHECK_INTERVAL}s 查询 AutoHeartBeatEnabled）"
+        f"session_guard 已启动（每 {_CHECK_INTERVAL}s 查询 AutoHeartBeatLog）"
     )
     return _task
 

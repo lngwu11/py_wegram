@@ -197,7 +197,7 @@ def _config_from_values(file_values: Dict[str, str]) -> Config:
         service=Service(
             port=int(_env_get("HTTP_PORT", file_values, "8089") or "8089"),
             wxid=_env_get("WXID", file_values, ""),
-            baseurl=_env_get("BASE_URL", file_values, "http://127.0.0.1:8081/api"),
+            baseurl=_env_get("BASE_URL", file_values, "http://127.0.0.1:8062/api"),
             device_id=_env_get("DEVICE_ID", file_values, ""),
         ),
         ccy=CaiChengYu(
@@ -264,7 +264,7 @@ def _env_map_from_raw(raw: dict) -> Dict[str, str]:
         "NTFY_URL": str(raw.get("ntfy_url") or ""),
         "HTTP_PORT": str(service.get("port") or 8089),
         "WXID": str(service.get("wxid") or ""),
-        "BASE_URL": str(service.get("baseurl") or "http://127.0.0.1:8081/api"),
+        "BASE_URL": str(service.get("baseurl") or "http://127.0.0.1:8062/api"),
         "DEVICE_ID": str(service.get("device_id") or ""),
         "MAX_VIDEO_BYTES": str(media.get("max_video_bytes") or 20 * 1024 * 1024),
         "CCY_ENABLE": "true" if ccy.get("enable") else "false",

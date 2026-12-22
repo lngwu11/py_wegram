@@ -11,6 +11,13 @@ from api.wechat_api import wechat_api
 from config import WXID
 
 
+def _as_int(value, default=0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def dated_media_dir(base: str, create_time=None) -> str:
     """chat_images|chat_videos 下按 YYYY-MM-DD 归类。"""
     try:
@@ -167,11 +174,11 @@ async def chunked_download(api_path: str, msg_id: str, from_wxid: str, data_json
                 else:
                     payload = {
                         "CompressType": 0,
-                        "DataLen": data_length,
-                        "MsgId": msg_id,
+                        "DataLen": _as_int(data_length),
+                        "MsgId": _as_int(msg_id),
                         "Section": {
-                            "DataLen": next_chunk_size,
-                            "StartPos": next_start_pos
+                            "DataLen": _as_int(next_chunk_size),
+                            "StartPos": _as_int(next_start_pos)
                         },
                         "Wxid": WXID,
                         "ToWxid": from_wxid
@@ -223,9 +230,9 @@ async def chunked_download(api_path: str, msg_id: str, from_wxid: str, data_json
                             else:
                                 temp_payload = {
                                     "CompressType": 0,
-                                    "MsgId": msg_id,
+                                    "MsgId": _as_int(msg_id),
                                     "Section": {
-                                        "DataLen": chunk_size,
+                                        "DataLen": _as_int(chunk_size),
                                         "StartPos": 0
                                     },
                                     "Wxid": WXID,
