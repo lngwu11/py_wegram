@@ -1,185 +1,244 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { RefreshCw, Users } from "lucide-react";
 import { api } from "@/lib/api";
-import { Avatar } from "@/components/avatar";
+import { useDetailParam } from "@/lib/nav";
 import type { GroupRow } from "@/lib/types";
+import { Avatar } from "@/components/avatar";
+import { ContactsSwitch } from "@/components/contacts-switch";
+import { Cell, CellGroup, Empty, PageHeader, Pager, SearchBox, Sheet, btnPlain, btnPrimary, inputCls } from "@/components/ui";
 
 type Page<T> = { total: number; page: number; size: number; items: T[] };
+type Member = { displayname?: string; nickname?: string; username: string; avatar?: string };
+
+const SIZE = 50;
+
+function groupTitle(item: GroupRow) {
+  return item.customName || item.groupName || item.id;
+}
 
 export default function GroupsPage() {
   const client = useQueryClient();
+  const [id, openDetail, closeDetail] = useDetailParam("id");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
-  const [open, setOpen] = useState<GroupRow | null>(null);
-  const [announce, setAnnounce] = useState("");
-  const [groupName, setGroupName] = useState("");
-  const [invite, setInvite] = useState("");
-  const [kick, setKick] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [chosen, setChosen] = useState<GroupRow | null>(null);
+
+  const requests = useQuery({
+    queryKey: ["friend-requests"],
+    queryFn: () => api<{ items: unknown[] }>("/admin/api/friends/requests?status=pending"),
+  });
   const query = useQuery({
     queryKey: ["groups", q, page],
-    queryFn: () => api<Page<GroupRow>>(`/admin/api/groups?q=${encodeURIComponent(q)}&page=${page}&size=50`),
+    queryFn: () => api<Page<GroupRow>>(`/admin/api/groups?q=${encodeURIComponent(q)}&page=${page}&size=${SIZE}`),
   });
-  const members = useQuery({
-    queryKey: ["members", open?.id],
-    enabled: !!open,
-    queryFn: () => api<{ total: number; items: { displayname?: string; nickname?: string; username: string; avatar?: string }[] }>(
-      "/admin/api/groups/members?id=" + encodeURIComponent(open!.id)
-    ),
-  });
-  const detail = useQuery({
-    queryKey: ["group-detail", open?.id],
-    enabled: !!open,
-    queryFn: () => api<{ announcement?: string }>("/admin/api/groups/detail?id=" + encodeURIComponent(open!.id)),
-  });
+  const group = query.data?.items.find((item) => item.id === id) || (chosen?.id === id ? chosen : null);
 
-  useEffect(() => {
-    if (!open) return;
-    setGroupName(open.groupName || "");
-    setAnnounce(detail.data?.announcement || "");
-  }, [open, detail.data]);
+  async function syncNames() {
+    if (syncing) return;
+    setSyncing(true);
+    const tip = toast.loading("正在同步群名，请稍候…");
+    try {
+      const result = await api<{ updated?: number; message?: string }>("/admin/api/groups/sync-names", { method: "POST", body: "{}" });
+      toast.success(result.updated ? `已同步 ${result.updated} 个群` : result.message || "没有更新", { id: tip });
+      client.invalidateQueries({ queryKey: ["groups"] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "同步失败", { id: tip });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  const syncBtn = (
+    <button title="同步群名" disabled={syncing} className="grid h-9 w-9 place-items-center text-ink md:h-7 md:w-7 md:text-muted md:hover:text-ink" onClick={syncNames}>
+      <RefreshCw size={18} className={syncing ? "animate-spin" : ""} />
+    </button>
+  );
 
   return (
-    <div>
-      <div className="flex flex-wrap gap-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="群名、自定义群名或群 id" className="rounded-lg border border-line bg-white px-3 py-2 text-sm" />
-        <button className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => { setPage(1); client.invalidateQueries({ queryKey: ["groups"] }); }}>搜索</button>
-        <button disabled={syncing} className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={async () => {
-          if (syncing) return;
-          setSyncing(true);
-          const tip = toast.loading("正在同步群名，请稍候…");
-          try {
-            const result = await api<{ updated?: number; message?: string }>("/admin/api/groups/sync-names", { method: "POST", body: "{}" });
-            toast.success(result.updated ? `已同步 ${result.updated} 个群` : (result.message || "没有更新"), { id: tip });
-            client.invalidateQueries({ queryKey: ["groups"] });
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : "同步失败", { id: tip });
-          } finally {
-            setSyncing(false);
-          }
-        }}>{syncing ? "同步中…" : "同步群名"}</button>
-      </div>
-      <p className="mt-2 text-sm text-muted">共 {query.data?.total || 0} 个群。自定义群名来自微信里的群备注。</p>
-      <div className="mt-2 overflow-auto rounded-xl border border-line bg-card">
-        <table className="w-full text-left text-sm">
-          <thead className="text-xs text-muted">
-            <tr>
-              <th className="w-12 px-4 py-3"></th>
-              <th>群名</th>
-              <th>自定义群名</th>
-              <th>人数</th>
-              <th>群 id</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
+    <div className="flex min-h-0 flex-1">
+      <aside className={`${id ? "hidden" : "flex"} min-h-0 w-full flex-col bg-paper md:flex md:w-[300px] md:shrink-0 md:border-r md:border-line md:bg-[#f7f7f7]`}>
+        <PageHeader className="md:hidden" title="群聊" backHref="/contacts/" actions={syncBtn} />
+        <div className="flex shrink-0 items-center gap-1 px-2 py-2 md:h-14 md:px-3">
+          <SearchBox
+            value={q}
+            placeholder="群名、群备注或群 id"
+            onChange={(v) => {
+              setQ(v);
+              setPage(1);
+            }}
+          />
+          <span className="hidden md:block">{syncBtn}</span>
+        </div>
+        <ContactsSwitch active="groups" badge={requests.data?.items?.length || 0} />
+        <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
+          <div className="bg-card md:bg-transparent">
             {(query.data?.items || []).map((item) => {
-              const label = item.customName || item.groupName || item.id;
+              const label = groupTitle(item);
               return (
-                <tr key={item.id} className="border-t border-line">
-                  <td className="px-4 py-2"><Avatar src={item.avatar} label={label} size={36} /></td>
-                  <td className="py-3">{item.groupName || "未同步"}</td>
-                  <td>{item.customName || "无"}</td>
-                  <td>{item.count}</td>
-                  <td className="max-w-40 truncate text-muted">{item.id}</td>
-                  <td className="pr-4 text-right"><button className="text-pine" onClick={() => setOpen(item)}>管理</button></td>
-                </tr>
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setChosen(item);
+                    openDetail(item.id);
+                  }}
+                  className={`flex w-full items-center gap-3 pl-4 text-left md:pl-3 ${item.id === id ? "md:bg-[#c9c9c9]" : "active:bg-pick md:hover:bg-[#e6e6e6]"}`}
+                >
+                  <Avatar src={item.avatar} label={label} size={40} />
+                  <span className="min-w-0 flex-1 border-b border-line py-3 pr-4 md:border-0 md:py-2.5 md:pr-3">
+                    <span className="block truncate text-[16px] md:text-[14px]">
+                      {label}
+                      <span className="ml-1 text-[#9b9b9b]">({item.count})</span>
+                    </span>
+                    {item.customName && item.groupName && <span className="block truncate text-xs text-[#9b9b9b]">{item.groupName}</span>}
+                  </span>
+                </button>
               );
             })}
-          </tbody>
-        </table>
-      </div>
-      <div className="mt-3 flex gap-2 text-sm">
-        <button disabled={page <= 1} className="rounded-md border border-line px-3 py-1" onClick={() => setPage((p) => p - 1)}>上一页</button>
-        <button disabled={(query.data?.items.length || 0) < 50} className="rounded-md border border-line px-3 py-1" onClick={() => setPage((p) => p + 1)}>下一页</button>
-      </div>
-      {open && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black/30" onClick={() => setOpen(null)}>
-          <aside className="h-full w-full max-w-md overflow-auto bg-card p-5" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-start gap-3">
-              <Avatar src={open.avatar} label={open.customName || open.groupName || open.id} size={48} />
-              <div className="min-w-0">
-                <h2 className="font-[family-name:var(--font-source)] text-2xl">{open.customName || open.groupName || open.id}</h2>
-                {open.customName && open.groupName && <p className="mt-1 text-sm text-muted">{open.groupName}</p>}
-              </div>
-            </div>
+            {!query.data?.items?.length && <Empty>{query.isLoading ? "加载中…" : "没有群聊"}</Empty>}
+          </div>
+          <Pager page={page} total={query.data?.total || 0} size={SIZE} onChange={setPage} />
+        </div>
+      </aside>
+      <section className={`${id ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 flex-col bg-paper md:flex md:bg-chat`}>
+        {id && group ? (
+          <GroupDetail key={group.id} group={group} onBack={closeDetail} />
+        ) : id ? (
+          <>
+            <PageHeader title="群聊信息" onBack={closeDetail} backMobileOnly />
+            <Empty>{query.isLoading ? "加载中…" : "没有找到该群"}</Empty>
+          </>
+        ) : (
+          <div className="grid flex-1 place-items-center text-[#d6d6d6]">
+            <Users size={88} strokeWidth={1} />
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
 
-            <label className="mt-5 block text-xs text-muted">群名称（全员可见）</label>
-            <div className="mt-1 flex gap-2">
-              <input value={groupName} onChange={(e) => setGroupName(e.target.value)} className="flex-1 rounded-lg border border-line px-3 py-2 text-sm" />
-              <button className="rounded-lg bg-pine px-3 text-sm text-white" onClick={async () => {
-                try {
-                  await api("/admin/api/groups/name", { method: "PUT", body: JSON.stringify({ id: open.id, name: groupName }) });
-                  toast.success("群名已更新");
-                  client.invalidateQueries({ queryKey: ["groups"] });
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "更新失败");
-                }
-              }}>保存</button>
-            </div>
+type SheetKind = "" | "name" | "announce" | "invite" | "kick";
 
-            <label className="mt-4 block text-xs text-muted">群公告</label>
-            <textarea value={announce} onChange={(e) => setAnnounce(e.target.value)} rows={4} className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm" />
-            <button className="mt-2 rounded-lg bg-pine px-3 py-1.5 text-sm text-white" onClick={async () => {
-              try {
-                await api("/admin/api/groups/announcement", { method: "PUT", body: JSON.stringify({ id: open.id, content: announce }) });
-                toast.success("公告已更新");
-              } catch (error) {
-                toast.error(error instanceof Error ? error.message : "更新失败");
-              }
-            }}>保存公告</button>
+function GroupDetail({ group, onBack }: { group: GroupRow; onBack: () => void }) {
+  const client = useQueryClient();
+  const [sheet, setSheet] = useState<SheetKind>("");
+  const [text, setText] = useState("");
+  const [showAll, setShowAll] = useState(false);
+  const members = useQuery({
+    queryKey: ["members", group.id],
+    queryFn: () => api<{ total: number; items: Member[] }>("/admin/api/groups/members?id=" + encodeURIComponent(group.id)),
+  });
+  const detail = useQuery({
+    queryKey: ["group-detail", group.id],
+    queryFn: () => api<{ announcement?: string }>("/admin/api/groups/detail?id=" + encodeURIComponent(group.id)),
+  });
+  const title = groupTitle(group);
+  const list = members.data?.items || [];
+  const shown = showAll ? list : list.slice(0, 20);
+  const announcement = (detail.data?.announcement || "").trim();
 
-            <label className="mt-4 block text-xs text-muted">邀请成员（wxid，逗号分隔）</label>
-            <div className="mt-1 flex gap-2">
-              <input value={invite} onChange={(e) => setInvite(e.target.value)} className="flex-1 rounded-lg border border-line px-3 py-2 text-sm" />
-              <button className="rounded-lg border border-line px-3 text-sm" onClick={async () => {
-                try {
-                  await api("/admin/api/groups/invite", { method: "POST", body: JSON.stringify({ id: open.id, wxids: invite }) });
-                  toast.success("已发送邀请");
-                  setInvite("");
-                  client.invalidateQueries({ queryKey: ["members", open.id] });
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "邀请失败");
-                }
-              }}>邀请</button>
-            </div>
+  function open(kind: SheetKind) {
+    setText(kind === "name" ? group.groupName || "" : kind === "announce" ? detail.data?.announcement || "" : "");
+    setSheet(kind);
+  }
 
-            <label className="mt-4 block text-xs text-muted">移除成员（wxid，逗号分隔）</label>
-            <div className="mt-1 flex gap-2">
-              <input value={kick} onChange={(e) => setKick(e.target.value)} className="flex-1 rounded-lg border border-line px-3 py-2 text-sm" />
-              <button className="rounded-lg border border-line px-3 text-sm text-clay" onClick={async () => {
-                try {
-                  await api("/admin/api/groups/kick", { method: "POST", body: JSON.stringify({ id: open.id, wxids: kick }) });
-                  toast.success("已移除");
-                  setKick("");
-                  client.invalidateQueries({ queryKey: ["members", open.id] });
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "移除失败");
-                }
-              }}>移除</button>
-            </div>
+  async function submit() {
+    const body = { id: group.id };
+    try {
+      if (sheet === "name") {
+        await api("/admin/api/groups/name", { method: "PUT", body: JSON.stringify({ ...body, name: text }) });
+        toast.success("群名已更新");
+        client.invalidateQueries({ queryKey: ["groups"] });
+      } else if (sheet === "announce") {
+        await api("/admin/api/groups/announcement", { method: "PUT", body: JSON.stringify({ ...body, content: text }) });
+        toast.success("公告已更新");
+        client.invalidateQueries({ queryKey: ["group-detail", group.id] });
+      } else if (sheet === "invite") {
+        await api("/admin/api/groups/invite", { method: "POST", body: JSON.stringify({ ...body, wxids: text }) });
+        toast.success("已发送邀请");
+        client.invalidateQueries({ queryKey: ["members", group.id] });
+      } else if (sheet === "kick") {
+        await api("/admin/api/groups/kick", { method: "POST", body: JSON.stringify({ ...body, wxids: text }) });
+        toast.success("已移除");
+        client.invalidateQueries({ queryKey: ["members", group.id] });
+      }
+      setSheet("");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "操作失败");
+    }
+  }
 
-            <p className="mt-5 text-sm text-muted">成员 {members.data?.total || 0}</p>
-            <ul className="mt-2 space-y-2 text-sm">
-              {(members.data?.items || []).map((m) => {
+  const sheetTitle: Record<Exclude<SheetKind, "">, string> = {
+    name: "修改群名称（全员可见）",
+    announce: "群公告",
+    invite: "邀请成员（wxid，逗号分隔）",
+    kick: "移除成员（wxid，逗号分隔）",
+  };
+
+  return (
+    <>
+      <PageHeader title={`${title}(${members.data?.total ?? group.count})`} onBack={onBack} backMobileOnly className="md:bg-chat" />
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="mx-auto w-full max-w-2xl md:py-6">
+          <div className="bg-card px-3 py-4 md:rounded-lg md:border md:border-line md:px-5">
+            <div className="grid grid-cols-5 gap-x-2 gap-y-4 md:grid-cols-8">
+              {shown.map((m) => {
                 const label = m.displayname || m.nickname || m.username;
                 return (
-                  <li key={m.username} className="flex items-center gap-3 rounded-lg border border-line px-3 py-2">
-                    <Avatar src={m.avatar} label={label} size={32} />
-                    <div className="min-w-0">
-                      <strong className="block truncate">{label}</strong>
-                      <div className="truncate text-xs text-muted">{m.nickname} · {m.username}</div>
-                    </div>
-                  </li>
+                  <div key={m.username} className="flex min-w-0 flex-col items-center gap-1" title={`${label}\n${m.username}`}>
+                    <Avatar src={m.avatar} label={label} size={48} />
+                    <span className="w-full truncate text-center text-[11px] text-muted">{label}</span>
+                  </div>
                 );
               })}
-            </ul>
-          </aside>
+            </div>
+            {members.isLoading && <p className="py-4 text-center text-sm text-muted">加载成员…</p>}
+            {list.length > 20 && (
+              <button className="mt-4 w-full text-center text-sm text-muted" onClick={() => setShowAll((v) => !v)}>
+                {showAll ? "收起" : `查看全部群成员（${list.length}）`}
+              </button>
+            )}
+          </div>
+          <CellGroup>
+            <Cell label="群聊名称" value={group.groupName || "未同步"} onClick={() => open("name")} />
+            {group.customName && <Cell label="群备注" value={group.customName} chevron={false} />}
+            <Cell label="群公告" desc={announcement || "未设置"} onClick={() => open("announce")} />
+            <Cell label="群 id" value={<span className="select-all">{group.id}</span>} chevron={false} />
+          </CellGroup>
+          <CellGroup>
+            <Cell label="邀请成员" onClick={() => open("invite")} />
+            <Cell label="移除成员" danger onClick={() => open("kick")} />
+          </CellGroup>
+          <div className="mt-6 px-4 md:px-0">
+            <Link
+              href={`/messages/?kind=chat&peer=${encodeURIComponent(group.id)}&name=${encodeURIComponent(title)}`}
+              className={`${btnPrimary} block py-3 text-center text-[16px]`}
+            >
+              发消息
+            </Link>
+          </div>
         </div>
-      )}
-    </div>
+      </div>
+      <Sheet open={!!sheet} onClose={() => setSheet("")} title={sheet ? sheetTitle[sheet] : ""}>
+        {sheet === "announce" ? (
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} className={inputCls} autoFocus />
+        ) : (
+          <input value={text} onChange={(e) => setText(e.target.value)} className={inputCls} autoFocus />
+        )}
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button className={btnPlain} onClick={() => setSheet("")}>取消</button>
+          <button className={sheet === "kick" ? "rounded-md bg-clay px-4 py-2 text-sm text-white" : btnPrimary} onClick={submit}>
+            {sheet === "kick" ? "移除" : "确定"}
+          </button>
+        </div>
+      </Sheet>
+    </>
   );
 }

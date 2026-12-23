@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { LoginFlow, StatusPayload } from "@/lib/types";
+import { Body, Page, btnPlain, btnPrimary, inputCls } from "@/components/ui";
 
 async function run(url: string, body: unknown = {}) {
   return api<LoginFlow>(url, { method: "POST", body: JSON.stringify(body) });
@@ -75,16 +76,12 @@ export default function OverviewPage() {
 
   const data = status.data;
   return (
-    <div>
-      {syncing && (
-        <div className="mb-3 rounded-lg border border-line bg-moss px-3 py-2 text-sm text-pine">
-          {data?.sync?.message || "正在同步通讯录与群名，请稍候…"}
-        </div>
-      )}
-      <div className="grid gap-3 lg:grid-cols-2">
-        <section className="rounded-xl border border-line bg-card p-4">
+    <Page title="运行状态" backHref="/me/">
+      <Body className="md:max-w-5xl">
+      <div className="grid gap-2 md:mt-4 md:gap-4 lg:grid-cols-2">
+        <section className="bg-card p-4 md:rounded-lg md:border md:border-line">
           <h2 className="mb-3 text-sm font-medium text-muted">运行状态</h2>
-          <dl className="grid grid-cols-[88px_1fr] gap-y-2 text-sm">
+          <dl className="grid grid-cols-[88px_minmax(0,1fr)] gap-y-2.5 text-sm">
             <dt className="text-muted">wxid</dt><dd className="truncate">{data?.wxid || "—"}</dd>
             <dt className="text-muted">wechat861</dt><dd className="truncate">{data?.baseurl || "—"}</dd>
             <dt className="text-muted">回调</dt><dd className="truncate">{data?.callback || "—"}</dd>
@@ -110,24 +107,24 @@ export default function OverviewPage() {
             </dd>
           </dl>
         </section>
-        <section className="rounded-xl border border-line bg-card p-4">
+        <section className="bg-card p-4 md:rounded-lg md:border md:border-line">
           <h2 className="mb-3 text-sm font-medium text-muted">登录恢复</h2>
           <label className="mb-1 block text-xs text-muted">固定设备 ID</label>
-          <input id="device-id" defaultValue={data?.deviceId || ""} className="mb-3 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm" placeholder="与首次扫码设备一致" />
+          <input id="device-id" defaultValue={data?.deviceId || ""} className={`${inputCls} mb-3`} placeholder="与首次扫码设备一致" />
           <div className="flex flex-wrap gap-2">
-            <button className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={() => act(() => run("/admin/api/login/twice"), "已发起二次登录")}>二次登录并开心跳</button>
-            <button className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => act(async () => {
+            <button className={btnPrimary} onClick={() => act(() => run("/admin/api/login/twice"), "已发起二次登录")}>二次登录并开心跳</button>
+            <button className={btnPlain} onClick={() => act(async () => {
               const deviceId = (document.getElementById("device-id") as HTMLInputElement).value.trim();
               await run("/admin/api/login/qr", { deviceId });
             }, "已获取二维码")}>获取二维码</button>
-            <button className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => act(() => run("/admin/api/heartbeat"), "已请求开启心跳")}>开启心跳</button>
+            <button className={btnPlain} onClick={() => act(() => run("/admin/api/heartbeat"), "已请求开启心跳")}>开启心跳</button>
           </div>
           {scanning && <p className="mt-3 text-xs text-muted">正在自动检测扫码，无需反复点击。</p>}
           {flow.qrBase64 && <img alt="登录二维码" src={flow.qrBase64} className="mt-4 h-52 w-52 rounded-lg border border-line bg-white p-2" />}
           {flow.needCode && (
             <div className="mt-4 flex gap-2">
-              <input id="sms-code" className="flex-1 rounded-lg border border-line px-3 py-2 text-sm" placeholder="验证码" />
-              <button className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={() => act(async () => {
+              <input id="sms-code" className={inputCls} placeholder="验证码" />
+              <button className={`${btnPrimary} shrink-0`} onClick={() => act(async () => {
                 const code = (document.getElementById("sms-code") as HTMLInputElement).value;
                 await run("/admin/api/login/code", { code });
               }, "验证码已提交")}>提交</button>
@@ -135,6 +132,7 @@ export default function OverviewPage() {
           )}
         </section>
       </div>
-    </div>
+      </Body>
+    </Page>
   );
 }

@@ -105,12 +105,18 @@ export function Avatar({
   }, [src]);
 
   const showImg = !!url && !broken;
-  const bg = `hsl(${hue(label || src || "x")} 32% 42%)`;
+  const bg = `hsl(${hue(label || src || "x")} 38% 52%)`;
 
   return (
     <span
-      className={`relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full text-white ${className}`}
-      style={{ width: size, height: size, background: showImg ? "#d7d0c4" : bg, fontSize: Math.max(11, size * 0.38) }}
+      className={`relative inline-grid shrink-0 place-items-center overflow-hidden text-white ${className}`}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.max(4, Math.round(size * 0.12)),
+        background: showImg ? "#e5e5e5" : bg,
+        fontSize: Math.max(11, size * 0.4),
+      }}
       aria-hidden
     >
       {showImg ? (

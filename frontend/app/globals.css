@@ -1,19 +1,23 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-serif: "Songti SC", "Noto Serif SC", "Times New Roman", serif;
+  --font-sans: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --font-serif: var(--font-sans);
   --font-plex: var(--font-sans);
-  --font-source: var(--font-serif);
-  --color-ink: #17211c;
-  --color-paper: #f3efe6;
-  --color-card: #fffcf7;
-  --color-line: #e4dccf;
-  --color-pine: #0f6a4c;
-  --color-pine-deep: #10281f;
-  --color-moss: #e5f3ec;
-  --color-clay: #a33b24;
-  --color-muted: #6d655b;
+  --font-source: var(--font-sans);
+  --color-ink: #191919;
+  --color-paper: #ededed;
+  --color-card: #ffffff;
+  --color-line: #e5e5e5;
+  --color-pine: #07c160;
+  --color-pine-deep: #2e2e2e;
+  --color-moss: #e6f8ee;
+  --color-clay: #fa5151;
+  --color-muted: #888888;
+  --color-bar: #f7f7f7;
+  --color-chat: #f5f5f5;
+  --color-pick: #dedede;
+  --color-bubble: #95ec69;
 }
 
 html, body { height: 100%; }
@@ -22,6 +26,7 @@ body {
   background: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
 }
 
 @layer base {
@@ -29,4 +34,32 @@ body {
   input, textarea, select { color: inherit; }
   button { cursor: pointer; }
   button:disabled { cursor: default; opacity: 0.55; }
+}
+
+@layer components {
+  .bubble {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    border-radius: 6px;
+    padding: 8px 11px;
+    font-size: 15px;
+    line-height: 1.45;
+    text-align: left;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .bubble::before {
+    content: "";
+    position: absolute;
+    top: 13px;
+    border: 5px solid transparent;
+  }
+  .bubble-in { background: #fff; }
+  .bubble-in::before { left: -9px; border-right-color: #fff; }
+  .bubble-out { background: var(--color-bubble); }
+  .bubble-out::before { right: -9px; border-left-color: var(--color-bubble); }
+  .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
 }

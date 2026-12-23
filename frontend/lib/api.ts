@@ -25,6 +25,11 @@ export async function api<T>(url: string, options: RequestInit = {}): Promise<T>
   return data as T;
 }
 
+export async function logout() {
+  await api("/admin/api/logout", { method: "POST" });
+  location.assign("/login/");
+}
+
 export function wsUrl() {
   if (typeof location === "undefined") return "";
   if (location.port === "3000") return "ws://127.0.0.1:8089/admin/ws/messages";

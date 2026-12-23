@@ -8,6 +8,7 @@ from datetime import datetime
 from loguru import logger
 
 import config
+from admin.message_summary import display_text, is_placeholder_text
 from admin.store import message_store
 _MEDIA_ROOTS = ("chat_images", "chat_videos")
 _DATE_DIR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -18,11 +19,12 @@ def run_startup_maintenance() -> None:
     try:
         moved = migrate_flat_media()
         filled = backfill_empty_message_text()
+        refreshed = refresh_placeholder_message_text()
         noise = purge_noise_messages()
         purged = purge_old_messages(_MESSAGE_KEEP_YEARS)
         logger.info(
             f"启动维护完成: 媒体归类 {moved}, 回填摘要 {filled}, "
-            f"清理噪音 {noise}, 清理超龄消息 {purged}"
+            f"刷新提示 {refreshed}, 清理噪音 {noise}, 清理超龄消息 {purged}"
         )
     except Exception as e:
         logger.error(f"启动维护失败: {e}")
@@ -65,7 +67,7 @@ def _text_from_raw(msg_type: str, raw_xml: str) -> str:
 
 
 def backfill_empty_message_text() -> int:
-    """把历史空 text 从 raw_xml 标题或类型占位回填。"""
+    """把历史空 text 从 raw_xml 还原成可读提示。"""
     with message_store.lock:
         rows = message_store.conn.execute(
             """
@@ -75,12 +77,52 @@ def backfill_empty_message_text() -> int:
         ).fetchall()
         updated = 0
         for row in rows:
-            text = _text_from_raw(row["msg_type"], row["raw_xml"] or "")
+            text = display_text(row["msg_type"], None, "", row["raw_xml"] or "")
+            if not text:
+                text = _text_from_raw(row["msg_type"], row["raw_xml"] or "")
             if not text:
                 text = _TYPE_FALLBACK.get(str(row["msg_type"]), "[消息]")
             message_store.conn.execute(
                 "UPDATE messages SET text=? WHERE msg_id=?",
                 (text, str(row["msg_id"])),
+            )
+            updated += 1
+        if updated:
+            message_store.conn.commit()
+    return updated
+
+
+def refresh_placeholder_message_text() -> int:
+    """把 [系统消息]/[50]/[消息] 等占位摘要改写成微信客户端风格提示。"""
+    with message_store.lock:
+        rows = message_store.conn.execute(
+            "SELECT msg_id, msg_type, text, raw_xml FROM messages"
+        ).fetchall()
+        updated = 0
+        for row in rows:
+            current = (row["text"] or "").strip()
+            msg_type = str(row["msg_type"] or "")
+            raw = row["raw_xml"] or ""
+            structured = msg_type not in ("1", "")
+            weak = (
+                is_placeholder_text(current)
+                or current in ("微信红包", "微信转账", "[转账]", "[红包]", "[表情]", "[名片]", "[语音]")
+                or " : [" in current
+                or current.endswith(":[语音]")
+                or structured
+            )
+            if not weak:
+                continue
+            text = display_text(msg_type, None, "", raw)
+            if not text or text == current:
+                continue
+            if is_placeholder_text(text) and current and not is_placeholder_text(current):
+                continue
+            if ("$" in text or "${" in text) and current and "$" not in current:
+                continue
+            message_store.conn.execute(
+                "UPDATE messages SET text=? WHERE msg_id=?",
+                (text[:2000], str(row["msg_id"])),
             )
             updated += 1
         if updated:

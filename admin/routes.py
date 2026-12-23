@@ -347,7 +347,7 @@ async def admin_conversations(request):
     from utils.contact_manager import is_placeholder_name
 
     kind = request.query.get("kind") or "group"
-    if kind not in ("group", "private", "official"):
+    if kind not in ("group", "private", "official", "chat"):
         kind = "group"
     await contact_manager.load_contacts()
     rows = message_store.list_peers(kind, config.cfg.service.wxid)
@@ -356,7 +356,9 @@ async def admin_conversations(request):
     refresh_budget = 5
     for row in rows:
         peer = row["peer"]
-        if kind == "group":
+        is_group = peer.endswith("@chatroom")
+        row["kind"] = "group" if is_group else ("official" if peer.startswith("gh_") else "private")
+        if is_group:
             profile = profiles.get(peer) or {}
             row["groupName"] = profile.get("group_name") or row.get("contact_name") or ""
             row["customName"] = profile.get("custom_name") or ""
@@ -370,13 +372,13 @@ async def admin_conversations(request):
 
         avatar = _contact_avatar(peer)
         need = (not avatar) or (
-            kind != "group" and is_placeholder_name(row.get("title") or "", peer)
+            not is_group and is_placeholder_name(row.get("title") or "", peer)
         )
         if refresh_budget > 0 and need:
             refreshed = await contact_manager.refresh_placeholder_contact(peer)
             refresh_budget -= 1
             if refreshed:
-                if kind != "group" and refreshed.get("name"):
+                if not is_group and refreshed.get("name"):
                     row["title"] = refreshed["name"]
                 avatar = _contact_avatar(peer)
         row["avatar"] = avatar

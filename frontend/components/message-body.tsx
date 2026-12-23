@@ -1,23 +1,20 @@
 "use client";
 
 import { useState } from "react";
+import { FileText } from "lucide-react";
 import type { MessageItem, MessageRich } from "@/lib/types";
 
 function EmojiBody({ rich, fallback }: { rich: MessageRich; fallback: string }) {
   const src = rich.mediaUrl || rich.url || "";
   const [broken, setBroken] = useState(false);
   if (!src || broken) {
-    return (
-      <span className="inline-flex items-center rounded-xl bg-[#f7f1e6] px-3 py-2 text-2xl leading-none">
-        {rich.desc || rich.text || fallback || "表情"}
-      </span>
-    );
+    return <span className="inline-block px-1 text-3xl leading-none">{rich.desc || rich.text || fallback || "表情"}</span>;
   }
   return (
     <img
       src={src}
       alt={rich.desc || rich.text || "表情"}
-      className="max-h-36 max-w-[9rem] rounded-lg object-contain"
+      className="max-h-32 max-w-[8rem] object-contain"
       loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
@@ -25,7 +22,7 @@ function EmojiBody({ rich, fallback }: { rich: MessageRich; fallback: string }) 
   );
 }
 
-function LinkCard({ rich, mine }: { rich: MessageRich; mine: boolean }) {
+function LinkCard({ rich }: { rich: MessageRich }) {
   const href = rich.url || "#";
   const title = rich.title || "链接";
   const desc = rich.desc || "";
@@ -35,27 +32,22 @@ function LinkCard({ rich, mine }: { rich: MessageRich; mine: boolean }) {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className={`block max-w-full overflow-hidden rounded-xl border border-line text-left no-underline transition hover:border-pine/40 ${
-        mine ? "bg-moss/70" : "bg-white"
-      }`}
+      className="block w-[240px] max-w-full rounded-md bg-white px-3 pb-2 pt-2.5 text-left no-underline md:w-[280px]"
     >
-      {thumb ? (
-        <img
-          src={thumb}
-          alt=""
-          className="h-28 w-full object-cover"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={(e) => {
-            (e.currentTarget as HTMLImageElement).style.display = "none";
-          }}
-        />
-      ) : null}
-      <span className="block space-y-1 px-3 py-2.5">
-        <span className="line-clamp-2 text-sm font-medium text-ink">{title}</span>
-        {desc ? <span className="line-clamp-2 text-xs text-muted">{desc}</span> : null}
-        {rich.url ? (
-          <span className="block truncate text-[11px] text-pine/80">{rich.url.replace(/^https?:\/\//, "")}</span>
+      <span className="line-clamp-2 text-[15px] leading-snug text-ink">{title}</span>
+      <span className="mt-1.5 flex gap-2">
+        <span className="line-clamp-3 min-w-0 flex-1 text-xs leading-relaxed text-muted">{desc || (rich.url || "").replace(/^https?:\/\//, "")}</span>
+        {thumb ? (
+          <img
+            src={thumb}
+            alt=""
+            className="h-11 w-11 shrink-0 rounded object-cover"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).style.display = "none";
+            }}
+          />
         ) : null}
       </span>
     </a>
@@ -67,49 +59,45 @@ function QuoteBody({ rich, mine }: { rich: MessageRich; mine: boolean }) {
   const author = (rich.author || "").trim();
   const ref = (rich.ref || "").trim();
   return (
-    <div className={`inline-block max-w-full rounded-xl px-3 py-2 text-left text-sm ${mine ? "bg-moss" : "bg-[#f2ebe0]"}`}>
+    <span className={`flex max-w-full flex-col gap-1 ${mine ? "items-end" : "items-start"}`}>
+      {reply ? <span className={`bubble ${mine ? "bubble-out" : "bubble-in"}`}>{reply}</span> : null}
       {(author || ref) && (
-        <div className="mb-1.5 rounded-md border-l-2 border-pine/50 bg-black/[0.04] px-2 py-1.5 text-xs text-muted">
-          {author ? <div className="mb-0.5 font-medium text-ink/70">{author}</div> : null}
-          <div className="line-clamp-4 whitespace-pre-wrap break-words">{ref || "…"}</div>
-        </div>
+        <span className="line-clamp-3 max-w-full rounded bg-[#e3e3e3] px-2 py-1.5 text-left text-xs text-[#7a7a7a]">
+          {author ? `${author}：` : ""}
+          {ref || "…"}
+        </span>
       )}
-      {reply ? <div className="whitespace-pre-wrap break-words">{reply}</div> : null}
-    </div>
+    </span>
   );
 }
 
 export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }) {
   const rich = item.rich;
-  const bubble = mine ? "bg-moss" : "bg-[#f2ebe0]";
 
-  if (rich?.kind === "emoji") {
-    return <EmojiBody rich={rich} fallback={item.text} />;
-  }
-  if (rich?.kind === "link") {
-    return <LinkCard rich={rich} mine={mine} />;
-  }
-  if (rich?.kind === "quote") {
-    return <QuoteBody rich={rich} mine={mine} />;
-  }
+  if (rich?.kind === "emoji") return <EmojiBody rich={rich} fallback={item.text} />;
+  if (rich?.kind === "link") return <LinkCard rich={rich} />;
+  if (rich?.kind === "quote") return <QuoteBody rich={rich} mine={mine} />;
 
+  const isImage = !!item.mediaUrl && /\.(png|jpg|jpeg|gif|webp)$/i.test(item.mediaUrl);
   return (
-    <>
-      {item.text ? (
-        <p className={`mt-0 inline-block rounded-xl px-3 py-2 text-left text-sm whitespace-pre-wrap ${bubble}`}>
-          {item.text}
-        </p>
-      ) : null}
+    <span className={`flex max-w-full flex-col gap-1.5 ${mine ? "items-end" : "items-start"}`}>
+      {item.text ? <span className={`bubble ${mine ? "bubble-out" : "bubble-in"}`}>{item.text}</span> : null}
       {item.mediaUrl &&
-        (/\.(png|jpg|jpeg|gif|webp)$/i.test(item.mediaUrl) ? (
-          <a href={item.mediaUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block">
-            <img alt="" src={item.mediaUrl} className="max-h-48 rounded-lg" />
+        (isImage ? (
+          <a href={item.mediaUrl} target="_blank" rel="noreferrer" className="block">
+            <img alt="" src={item.mediaUrl} loading="lazy" className="max-h-52 max-w-[min(60vw,240px)] rounded-md" />
           </a>
         ) : (
-          <a className="mt-1 inline-block text-sm text-pine" href={item.mediaUrl} target="_blank" rel="noreferrer">
-            打开文件
+          <a
+            className="flex w-[220px] items-center gap-3 rounded-md bg-white px-3 py-2.5 text-sm text-ink no-underline"
+            href={item.mediaUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <span className="min-w-0 flex-1 truncate">{item.mediaUrl.split("/").pop() || "文件"}</span>
+            <FileText size={30} className="shrink-0 text-[#4a90e2]" strokeWidth={1.4} />
           </a>
         ))}
-    </>
+    </span>
   );
 }

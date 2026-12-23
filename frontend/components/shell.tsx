@@ -2,39 +2,63 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookUser, Gift, LayoutDashboard, Menu, MessageSquare, Puzzle, Settings, UserPlus, Users, X } from "lucide-react";
-import { api } from "@/lib/api";
+import {
+  BookUser,
+  Compass,
+  Gift,
+  LayoutDashboard,
+  LogOut,
+  MessageCircle,
+  Puzzle,
+  Settings,
+  User,
+  type LucideIcon,
+} from "lucide-react";
+import { api, logout } from "@/lib/api";
+import { markRouteChange } from "@/lib/nav";
 import type { StatusPayload } from "@/lib/types";
+import { Avatar } from "@/components/avatar";
+import { Badge } from "@/components/ui";
+import { ChromeContext } from "@/components/chrome";
 
-const NAV = [
-  { href: "/", label: "概览", icon: LayoutDashboard },
-  { href: "/messages/", label: "消息", icon: MessageSquare },
-  { href: "/hongbao/", label: "红包", icon: Gift },
-  { href: "/friends/", label: "好友", icon: UserPlus },
-  { href: "/groups/", label: "群聊", icon: Users },
-  { href: "/contacts/", label: "通讯录", icon: BookUser },
-  { href: "/plugins/", label: "插件", icon: Puzzle },
-  { href: "/settings/", label: "设置", icon: Settings },
+type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
+
+const RAIL_TOP: NavItem[] = [
+  { href: "/messages/", label: "消息", icon: MessageCircle, match: ["/messages"] },
+  { href: "/contacts/", label: "通讯录", icon: BookUser, match: ["/contacts", "/friends", "/groups"] },
+  { href: "/hongbao/", label: "红包", icon: Gift, match: ["/hongbao"] },
+  { href: "/plugins/", label: "插件", icon: Puzzle, match: ["/plugins"] },
 ];
 
-function active(path: string, href: string) {
-  if (href === "/") return path === "/";
-  return path.startsWith(href.replace(/\/$/, ""));
-}
+const RAIL_BOTTOM: NavItem[] = [
+  { href: "/", label: "概览", icon: LayoutDashboard, match: ["/"] },
+  { href: "/settings/", label: "设置", icon: Settings, match: ["/settings"] },
+];
 
-function pageTitle(path: string) {
-  const hit = NAV.find((item) => active(path, item.href));
-  return hit?.label || "Wegram";
+const TABS: NavItem[] = [
+  { href: "/messages/", label: "消息", icon: MessageCircle, match: ["/messages"] },
+  { href: "/contacts/", label: "通讯录", icon: BookUser, match: ["/contacts"] },
+  { href: "/discover/", label: "发现", icon: Compass, match: ["/discover"] },
+  { href: "/me/", label: "我", icon: User, match: ["/me"] },
+];
+
+function isActive(path: string, item: NavItem) {
+  const clean = path.replace(/\/$/, "") || "/";
+  return item.match.some((m) => (m === "/" ? clean === "/" : clean === m || clean.startsWith(m + "/")));
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname() || "/";
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [hideTabs, setHideTabs] = useState(false);
+  const chrome = useMemo(() => ({ setHideTabs }), []);
   const loginPage = path.startsWith("/login");
-  const fillHeight = path.startsWith("/messages");
+
+  useEffect(() => {
+    markRouteChange();
+  }, [path]);
 
   useEffect(() => {
     const hash = (location.hash || "").replace(/^#/, "").split("?")[0];
@@ -61,17 +85,24 @@ export function Shell({ children }: { children: React.ReactNode }) {
     queryFn: () => api<{ authenticated: boolean }>("/admin/api/session"),
     enabled: !loginPage,
   });
+  const authed = !loginPage && !!session.data?.authenticated;
   const status = useQuery({
     queryKey: ["status"],
     queryFn: () => api<StatusPayload>("/admin/api/status"),
-    enabled: !loginPage && !!session.data?.authenticated,
+    enabled: authed,
     refetchInterval: (query) => (query.state.data?.sync?.running ? 2000 : 15000),
   });
   const unread = useQuery({
     queryKey: ["unread-total"],
     queryFn: () => api<{ total: number }>("/admin/api/messages/unread"),
-    enabled: !loginPage && !!session.data?.authenticated,
+    enabled: authed,
     refetchInterval: 20000,
+  });
+  const requests = useQuery({
+    queryKey: ["friend-requests"],
+    queryFn: () => api<{ items: unknown[] }>("/admin/api/friends/requests?status=pending"),
+    enabled: authed,
+    refetchInterval: 60000,
   });
 
   useEffect(() => {
@@ -83,75 +114,90 @@ export function Shell({ children }: { children: React.ReactNode }) {
   if (loginPage) return <>{children}</>;
 
   const login = status.data?.login;
-  const badge = login === "online" ? "在线" : login === "offline" ? "离线" : "未知";
-  const badgeClass = login === "online" ? "bg-moss text-pine" : login === "offline" ? "bg-red-100 text-clay" : "bg-line text-muted";
+  const dot = login === "online" ? "bg-pine" : login === "offline" ? "bg-clay" : "bg-[#b2b2b2]";
   const syncing = !!status.data?.sync?.running;
   const syncMsg = status.data?.sync?.message || "正在同步通讯录与群名，请稍候…";
-  const unreadTotal = unread.data?.total || 0;
+  const recovering = !!status.data?.guard?.recovering;
+  const badges: Record<string, number> = {
+    "/messages/": unread.data?.total || 0,
+    "/contacts/": requests.data?.items?.length || 0,
+    "/me/": login === "offline" ? 1 : 0,
+  };
+  const showTabs = TABS.some((t) => isActive(path, t)) && !hideTabs;
 
   return (
-    <div className="flex h-dvh md:grid md:grid-cols-[200px_1fr]">
-      <aside className={`fixed inset-y-0 left-0 z-30 w-[200px] bg-pine-deep text-[#e7f0ea] transition-transform md:static md:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}>
-        <div className="flex h-12 items-center gap-2 px-4">
-          <span className="grid h-7 w-7 place-items-center rounded-md bg-pine text-xs font-semibold text-white">W</span>
-          <span className="font-[family-name:var(--font-source)] text-base">Wegram</span>
-        </div>
-        <nav className="px-2">
-          {NAV.map((item) => {
-            const Icon = item.icon;
-            const on = active(path, item.href);
-            const showUnread = item.href === "/messages/" && unreadTotal > 0;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setOpen(false)}
-                className={`mb-0.5 flex items-center gap-2 rounded-md px-3 py-1.5 text-sm ${on ? "bg-white/12 text-white" : "text-[#c9ddd3] hover:bg-white/8"}`}
-              >
-                <Icon size={15} />
-                <span className="flex-1">{item.label}</span>
-                {showUnread && (
-                  <span className="inline-grid min-w-[18px] place-items-center rounded-full bg-[#d94b3d] px-1.5 py-0.5 text-[10px] leading-none text-white">
-                    {unreadTotal > 99 ? "99+" : unreadTotal}
-                  </span>
-                )}
-              </Link>
-            );
-          })}
-        </nav>
-      </aside>
-      {open && <button className="fixed inset-0 z-20 bg-black/30 md:hidden" aria-label="关闭菜单" onClick={() => setOpen(false)} />}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-card/90 px-3 backdrop-blur md:px-5">
-          <button className="rounded-md border border-line p-1.5 md:hidden" onClick={() => setOpen((v) => !v)} aria-label="菜单">
-            {open ? <X size={15} /> : <Menu size={15} />}
-          </button>
-          <h1 className="text-[15px] font-medium leading-none tracking-wide text-ink">{pageTitle(path)}</h1>
-          {syncing && <span className="hidden truncate text-xs text-pine sm:inline">{syncMsg}</span>}
-          <div className="ml-auto flex items-center gap-2 text-sm">
-            {status.data?.guard?.recovering && <span className="text-xs text-clay">自动恢复中</span>}
-            <span className={`rounded-full px-2 py-0.5 text-xs ${badgeClass}`}>{badge}</span>
-            <span className="hidden max-w-[140px] truncate text-xs text-muted lg:inline">{status.data?.wxid || ""}</span>
-            <button
-              className="rounded-md border border-line px-2.5 py-1 text-xs"
-              onClick={async () => {
-                await api("/admin/api/logout", { method: "POST" });
-                location.assign("/login/");
-              }}
-            >
-              退出
+    <ChromeContext.Provider value={chrome}>
+      <div className="flex h-dvh overflow-hidden">
+        <aside className="hidden w-[60px] shrink-0 flex-col items-center bg-pine-deep py-4 md:flex">
+          <Link href="/" title={status.data?.wxid || "概览"} className="relative mb-5">
+            <Avatar src={status.data?.avatar} label={status.data?.wxid || "W"} size={36} />
+            <span className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-pine-deep ${dot}`} />
+          </Link>
+          <nav className="flex flex-col items-center gap-1">
+            {RAIL_TOP.map((item) => (
+              <RailLink key={item.href} item={item} on={isActive(path, item)} badge={badges[item.href] || 0} />
+            ))}
+          </nav>
+          <nav className="mt-auto flex flex-col items-center gap-1">
+            {RAIL_BOTTOM.map((item) => (
+              <RailLink key={item.href} item={item} on={isActive(path, item)} badge={0} />
+            ))}
+            <button title="退出登录" onClick={logout} className="grid h-11 w-11 place-items-center rounded-md text-[#979797] hover:text-[#d9d9d9]">
+              <LogOut size={21} strokeWidth={1.7} />
             </button>
-          </div>
-        </header>
-        {syncing && (
-          <div className="shrink-0 border-b border-line bg-moss px-3 py-1.5 text-xs text-pine md:px-5 sm:hidden">
-            {syncMsg}
-          </div>
-        )}
-        <main className={`min-h-0 flex-1 px-3 md:px-5 ${fillHeight ? "flex flex-col overflow-hidden py-2" : "overflow-auto py-3"}`}>
-          {children}
-        </main>
+          </nav>
+        </aside>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {(syncing || recovering) && (
+            <div className="shrink-0 bg-[#fdf3d8] px-4 py-1.5 text-center text-xs text-[#8a6d1d]">
+              {recovering ? "登录状态异常，正在自动恢复…" : syncMsg}
+            </div>
+          )}
+          <main className="flex min-h-0 flex-1 flex-col">{children}</main>
+          {showTabs && (
+            <nav className="pb-safe shrink-0 border-t border-line bg-bar md:hidden">
+              <div className="grid h-14 grid-cols-4">
+                {TABS.map((item) => {
+                  const on = isActive(path, item);
+                  const Icon = item.icon;
+                  const count = badges[item.href] || 0;
+                  return (
+                    <Link key={item.href} href={item.href} className={`flex flex-col items-center justify-center gap-0.5 text-[11px] ${on ? "text-pine" : "text-ink"}`}>
+                      <span className="relative">
+                        <Icon size={24} strokeWidth={on ? 2 : 1.6} fill={on ? "currentColor" : "none"} fillOpacity={on ? 0.15 : 0} />
+                        {count > 0 && (
+                          <span className="absolute -right-3 -top-1.5">
+                            <Badge count={count} dot={item.href === "/me/"} />
+                          </span>
+                        )}
+                      </span>
+                      {item.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            </nav>
+          )}
+        </div>
       </div>
-    </div>
+    </ChromeContext.Provider>
+  );
+}
+
+function RailLink({ item, on, badge }: { item: NavItem; on: boolean; badge: number }) {
+  const Icon = item.icon;
+  return (
+    <Link
+      href={item.href}
+      title={item.label}
+      className={`relative grid h-11 w-11 place-items-center rounded-md ${on ? "text-pine" : "text-[#979797] hover:text-[#d9d9d9]"}`}
+    >
+      <Icon size={22} strokeWidth={on ? 2 : 1.7} />
+      {badge > 0 && (
+        <span className="absolute right-0 top-0.5">
+          <Badge count={badge} />
+        </span>
+      )}
+    </Link>
   );
 }

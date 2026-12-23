@@ -99,23 +99,37 @@ def _link_from_appmsg(appmsg: dict) -> Dict[str, Any]:
     }
 
 
+def _readable_refer(ref: str) -> str:
+    value = html.unescape(ref or "").strip()
+    if ":\n" in value[:120]:
+        left, right = value.split(":\n", 1)
+        if left and right.lstrip().startswith("<"):
+            value = right.strip()
+    looks_xml = value.lstrip().startswith("<") or "<?xml" in value[:80].lower() or "<msg" in value[:80].lower()
+    if looks_xml:
+        from admin.message_summary import display_text
+
+        summarized = display_text("", value, "", value)
+        if summarized and not summarized.lstrip().startswith("<") and "<?xml" not in summarized.lower():
+            return summarized[:300]
+        lower = value.lower()
+        if "<img" in lower:
+            return "[图片]"
+        if "videomsg" in lower:
+            return "[视频]"
+        if "emoji" in lower:
+            return "[动画表情]"
+        return "[媒体]"
+    return value[:300]
+
+
 def _quote_from_appmsg(appmsg: dict) -> Dict[str, Any]:
     reply = _text_field(appmsg.get("title"))
     refer = appmsg.get("refermsg") or {}
     if not isinstance(refer, dict):
         refer = {}
     author = _text_field(refer.get("displayname") or refer.get("chatusr"))
-    ref = _text_field(refer.get("content"))
-    if ref.lstrip().startswith("<?xml") or "<msg" in ref[:40].lower():
-        if "<img" in ref.lower() or "img " in ref.lower():
-            ref = "[图片]"
-        elif "videomsg" in ref.lower():
-            ref = "[视频]"
-        elif "emoji" in ref.lower():
-            ref = "[表情]"
-        else:
-            ref = "[媒体]"
-    ref = ref[:300]
+    ref = _readable_refer(_text_field(refer.get("content")))
     return {
         "kind": "quote",
         "text": reply or "",
@@ -199,8 +213,7 @@ def _rich_from_regex(msg_type: Any, raw_xml: str, text: str, media_url: str) -> 
                     break
             if not ref:
                 ref = _first_group(contents[-1])
-        if ref.lstrip().startswith("<?xml") or "<msg" in ref[:40].lower():
-            ref = "[媒体]"
+        ref = _readable_refer(ref)
         reply = title or re.sub(r"^\[引用\]\s*", "", text or "").strip()
         return {
             "kind": "quote",
@@ -209,7 +222,7 @@ def _rich_from_regex(msg_type: Any, raw_xml: str, text: str, media_url: str) -> 
             "ref": (ref or "")[:300],
         }
 
-    if app_type in ("5", "33", "36") or ("<url>" in raw.lower() and "<title>" in raw.lower()):
+    if app_type in ("5", "33", "36"):
         return {
             "kind": "link",
             "title": _first_group(_TITLE_RE.search(raw)) or "链接",

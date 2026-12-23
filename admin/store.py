@@ -177,10 +177,12 @@ class MessageStore:
             return f"{col} LIKE '%@chatroom'"
         if kind == "official":
             return f"{col} NOT LIKE '%@chatroom' AND {col} LIKE 'gh\\_%' ESCAPE '\\'"
+        if kind == "chat":
+            return f"{col} NOT LIKE 'gh\\_%' ESCAPE '\\'"
         return f"{col} NOT LIKE '%@chatroom' AND {col} NOT LIKE 'gh\\_%' ESCAPE '\\'"
 
     def list_peers(self, kind: str, self_wxid: str) -> list:
-        # group: 群；official: 公众号(gh_)；private: 其余私聊（不含公众号）
+        # group: 群；official: 公众号(gh_)；private: 其余私聊（不含公众号）；chat: 群 + 私聊
         peer_filter = self._peer_filter_sql(kind, "peer")
         unread_filter = self._peer_filter_sql(kind, "t.peer")
         sql = f"""

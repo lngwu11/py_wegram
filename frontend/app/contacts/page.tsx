@@ -1,14 +1,37 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { BookUser, RefreshCw, UserPlus, Users } from "lucide-react";
 import { api } from "@/lib/api";
-import { Avatar } from "@/components/avatar";
+import { useDetailParam } from "@/lib/nav";
 import type { Contact } from "@/lib/types";
+import { Avatar } from "@/components/avatar";
+import { useHideTabs } from "@/components/chrome";
+import { ContactsSwitch } from "@/components/contacts-switch";
+import {
+  Badge,
+  Cell,
+  CellGroup,
+  Check,
+  Empty,
+  IconTile,
+  PageHeader,
+  Pager,
+  SearchBox,
+  Sheet,
+  Switch,
+  btnPlain,
+  btnPrimary,
+  inputCls,
+} from "@/components/ui";
 
 type Page = { total: number; items: Contact[] };
 type Label = { id: string; name: string };
+
+const SIZE = 50;
 
 function nickName(item: Contact) {
   const nick = (item.nickname || "").trim();
@@ -23,32 +46,48 @@ function nickName(item: Contact) {
 function remarkName(item: Contact) {
   const alias = (item.alias || "").trim();
   if (!alias) return "";
-  const nick = nickName(item);
   // 与昵称相同则不算自定义备注
-  if (alias === nick) return "";
+  if (alias === nickName(item)) return "";
   return alias;
 }
 
+function displayName(item: Contact) {
+  return remarkName(item) || nickName(item);
+}
+
+const chip = "h-7 shrink-0 rounded-full border border-line bg-white px-2.5 text-xs outline-none";
+
 export default function ContactsPage() {
   const client = useQueryClient();
+  const [wxid, openDetail, closeDetail] = useDetailParam("wxid");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [kind, setKind] = useState<"all" | "person" | "group">("all");
   const [recv, setRecv] = useState<"all" | "yes" | "no">("all");
   const [label, setLabel] = useState("");
+  const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
-  const [remarkWxid, setRemarkWxid] = useState("");
-  const [remarkText, setRemarkText] = useState("");
+  const [labelSheet, setLabelSheet] = useState(false);
   const [newLabel, setNewLabel] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [chosen, setChosen] = useState<Contact | null>(null);
+
+  useHideTabs(!!wxid);
+
   const labels = useQuery({
     queryKey: ["labels"],
     queryFn: () => api<{ items: Label[] }>("/admin/api/labels"),
+    retry: 0,
+  });
+  const requests = useQuery({
+    queryKey: ["friend-requests"],
+    queryFn: () => api<{ items: unknown[] }>("/admin/api/friends/requests?status=pending"),
   });
   const query = useQuery({
     queryKey: ["contacts", q, page, label],
-    queryFn: () => api<Page>(`/admin/api/contacts?q=${encodeURIComponent(q)}&page=${page}&size=50&label=${encodeURIComponent(label)}`),
+    queryFn: () => api<Page>(`/admin/api/contacts?q=${encodeURIComponent(q)}&page=${page}&size=${SIZE}&label=${encodeURIComponent(label)}`),
   });
+  const labelList = labels.data?.items || [];
   const items = (query.data?.items || []).filter((item) => {
     if (kind === "person" && item.isGroup) return false;
     if (kind === "group" && !item.isGroup) return false;
@@ -56,15 +95,51 @@ export default function ContactsPage() {
     if (recv === "no" && item.isReceive) return false;
     return true;
   });
+  const contact = query.data?.items.find((item) => item.wxId === wxid) || (chosen?.wxId === wxid ? chosen : null);
+
+  useEffect(() => {
+    if (!selecting) setPicked([]);
+  }, [selecting]);
 
   async function setReceive(wxids: string[], isReceive: boolean) {
-    await Promise.all(wxids.map((wxid) => api("/admin/api/contacts/" + encodeURIComponent(wxid), {
-      method: "PUT",
-      body: JSON.stringify({ isReceive }),
-    })));
-    toast.success(isReceive ? "已设为接收" : "已取消接收");
-    setPicked([]);
-    client.invalidateQueries({ queryKey: ["contacts"] });
+    try {
+      await Promise.all(
+        wxids.map((id) =>
+          api("/admin/api/contacts/" + encodeURIComponent(id), { method: "PUT", body: JSON.stringify({ isReceive }) })
+        )
+      );
+      toast.success(isReceive ? "已设为接收" : "已取消接收");
+      if (chosen && wxids.includes(chosen.wxId)) setChosen({ ...chosen, isReceive });
+      setSelecting(false);
+      client.invalidateQueries({ queryKey: ["contacts"] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "更新失败");
+    }
+  }
+
+  async function addToLabel(item: Label) {
+    try {
+      await api("/admin/api/labels/members", { method: "PUT", body: JSON.stringify({ labelId: item.id, wxids: picked }) });
+      toast.success(`已加入标签「${item.name}」`);
+      setLabelSheet(false);
+      setSelecting(false);
+      client.invalidateQueries({ queryKey: ["contacts"] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "更新失败");
+    }
+  }
+
+  async function createLabel() {
+    const name = newLabel.trim();
+    if (!name) return;
+    try {
+      await api("/admin/api/labels", { method: "POST", body: JSON.stringify({ name }) });
+      toast.success("标签已创建");
+      setNewLabel("");
+      client.invalidateQueries({ queryKey: ["labels"] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "创建失败");
+    }
   }
 
   async function syncContacts() {
@@ -73,7 +148,7 @@ export default function ContactsPage() {
     const tip = toast.loading("正在同步通讯录，请稍候…");
     try {
       const result = await api<{ total?: number; message?: string }>("/admin/api/contacts/sync", { method: "POST", body: "{}" });
-      toast.success(result.total ? `同步 ${result.total} 人` : (result.message || "没有更新"), { id: tip });
+      toast.success(result.total ? `同步 ${result.total} 人` : result.message || "没有更新", { id: tip });
       client.invalidateQueries({ queryKey: ["contacts"] });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "同步失败", { id: tip });
@@ -82,123 +157,229 @@ export default function ContactsPage() {
     }
   }
 
+  const tools = (
+    <>
+      <button className="shrink-0 whitespace-nowrap px-2 py-1 text-[15px] text-ink md:px-1.5 md:text-xs md:text-muted md:hover:text-ink" onClick={() => setSelecting((v) => !v)}>
+        {selecting ? "完成" : "多选"}
+      </button>
+      <button title="同步通讯录" disabled={syncing} className="grid h-9 w-9 place-items-center text-ink md:h-7 md:w-7 md:text-muted md:hover:text-ink" onClick={syncContacts}>
+        <RefreshCw size={18} className={syncing ? "animate-spin" : ""} />
+      </button>
+    </>
+  );
+
   return (
-    <div>
-      <div className="flex flex-wrap gap-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="按名称搜索" className="rounded-lg border border-line bg-white px-3 py-2 text-sm" />
-        <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} className="rounded-lg border border-line bg-white px-2 text-sm">
-          <option value="all">全部类型</option><option value="person">个人</option><option value="group">群</option>
-        </select>
-        <select value={recv} onChange={(e) => setRecv(e.target.value as typeof recv)} className="rounded-lg border border-line bg-white px-2 text-sm">
-          <option value="all">接收不限</option><option value="yes">接收</option><option value="no">不接收</option>
-        </select>
-        <select value={label} onChange={(e) => { setLabel(e.target.value); setPage(1); }} className="rounded-lg border border-line bg-white px-2 text-sm">
-          <option value="">全部标签</option>
-          {(labels.data?.items || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-        <button className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => { setPage(1); client.invalidateQueries({ queryKey: ["contacts"] }); }}>搜索</button>
-        <button disabled={syncing} className="rounded-lg bg-pine px-3 py-2 text-sm text-white" onClick={syncContacts}>
-          {syncing ? "同步中…" : "同步通讯录"}
-        </button>
-      </div>
-      <div className="mt-3 flex flex-wrap gap-2 text-sm">
-        <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} placeholder="新标签名" className="rounded-lg border border-line px-3 py-1.5" />
-        <button className="rounded-lg border border-line px-3 py-1.5" onClick={async () => {
-          try {
-            await api("/admin/api/labels", { method: "POST", body: JSON.stringify({ name: newLabel }) });
-            toast.success("标签已创建");
-            setNewLabel("");
-            client.invalidateQueries({ queryKey: ["labels"] });
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : "创建失败");
-          }
-        }}>新建标签</button>
-      </div>
-      {!!picked.length && (
-        <div className="mt-3 flex flex-wrap gap-2 text-sm">
-          <span className="text-muted">已选 {picked.length}</span>
-          <button className="text-pine" onClick={() => setReceive(picked, true)}>设为接收</button>
-          <button className="text-clay" onClick={() => setReceive(picked, false)}>取消接收</button>
-          {(labels.data?.items || []).map((item) => (
-            <button key={item.id} className="text-pine" onClick={async () => {
-              try {
-                await api("/admin/api/labels/members", { method: "PUT", body: JSON.stringify({ labelId: item.id, wxids: picked }) });
-                toast.success(`已加入标签 ${item.name}`);
-                client.invalidateQueries({ queryKey: ["contacts"] });
-              } catch (error) {
-                toast.error(error instanceof Error ? error.message : "更新失败");
-              }
-            }}>加入「{item.name}」</button>
-          ))}
+    <div className="flex min-h-0 flex-1">
+      <aside className={`${wxid ? "hidden" : "flex"} min-h-0 w-full flex-col bg-paper md:flex md:w-[300px] md:shrink-0 md:border-r md:border-line md:bg-[#f7f7f7]`}>
+        <PageHeader className="md:hidden" title="通讯录" actions={tools} />
+        <div className="flex shrink-0 items-center gap-1 px-2 py-2 md:h-14 md:px-3">
+          <SearchBox
+            value={q}
+            onChange={(v) => {
+              setQ(v);
+              setPage(1);
+            }}
+          />
+          <span className="hidden shrink-0 items-center md:flex">{tools}</span>
         </div>
-      )}
-      <div className="mt-2 overflow-auto rounded-xl border border-line bg-card">
-        <table className="w-full text-left text-sm">
-          <thead className="text-xs text-muted">
-            <tr>
-              <th className="px-4 py-3"></th>
-              <th className="w-12"></th>
-              <th>名称</th>
-              <th>备注</th>
-              <th>wxid</th>
-              <th>标签</th>
-              <th>类型</th>
-              <th>接收</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
+        <ContactsSwitch active="contacts" badge={requests.data?.items?.length || 0} />
+        <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
+          <div className="divide-y divide-line bg-card md:hidden">
+            <Cell
+              href="/friends/"
+              icon={<IconTile bg="#fa9d3b"><UserPlus size={18} /></IconTile>}
+              label="新的朋友"
+              value={<Badge count={requests.data?.items?.length || 0} />}
+            />
+            <Cell href="/groups/" icon={<IconTile bg="#07c160"><Users size={18} /></IconTile>} label="群聊" />
+          </div>
+          <div className="no-scrollbar flex gap-2 overflow-x-auto px-3 py-2">
+            <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} className={chip}>
+              <option value="all">全部类型</option>
+              <option value="person">个人</option>
+              <option value="group">群</option>
+            </select>
+            <select value={recv} onChange={(e) => setRecv(e.target.value as typeof recv)} className={chip}>
+              <option value="all">接收不限</option>
+              <option value="yes">接收</option>
+              <option value="no">不接收</option>
+            </select>
+            <select
+              value={label}
+              onChange={(e) => {
+                setLabel(e.target.value);
+                setPage(1);
+              }}
+              className={chip}
+            >
+              <option value="">全部标签</option>
+              {labelList.map((item) => (
+                <option key={item.id} value={item.id}>{item.name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="bg-card md:bg-transparent">
             {items.map((item) => {
+              const name = displayName(item);
               const remark = remarkName(item);
-              const nick = nickName(item);
+              const on = picked.includes(item.wxId);
+              const active = item.wxId === wxid;
               return (
-                <tr key={item.wxId} className="border-t border-line">
-                  <td className="px-4"><input type="checkbox" checked={picked.includes(item.wxId)} onChange={(e) => setPicked((prev) => e.target.checked ? [...prev, item.wxId] : prev.filter((id) => id !== item.wxId))} /></td>
-                  <td className="py-2 pr-1"><Avatar src={item.avatar} label={nick} size={32} /></td>
-                  <td className="py-3">{nick}</td>
-                  <td>{remark || "—"}</td>
-                  <td className="text-muted">{item.wxId}</td>
-                  <td className="text-muted">{item.labelIds || "—"}</td>
-                  <td>{item.isGroup ? "群" : "个人"}</td>
-                  <td><input type="checkbox" checked={!!item.isReceive} onChange={(e) => setReceive([item.wxId], e.target.checked)} /></td>
-                  <td className="pr-4 text-right">
-                    {!item.isGroup && (
-                      <button className="text-pine" onClick={() => { setRemarkWxid(item.wxId); setRemarkText(item.alias || ""); }}>改备注</button>
-                    )}
-                  </td>
-                </tr>
+                <button
+                  key={item.wxId}
+                  type="button"
+                  onClick={() => {
+                    if (selecting) {
+                      setPicked((prev) => (on ? prev.filter((id) => id !== item.wxId) : [...prev, item.wxId]));
+                      return;
+                    }
+                    setChosen(item);
+                    openDetail(item.wxId);
+                  }}
+                  className={`flex w-full items-center gap-3 pl-4 text-left md:pl-3 ${active && !selecting ? "md:bg-[#c9c9c9]" : "active:bg-pick md:hover:bg-[#e6e6e6]"}`}
+                >
+                  {selecting && <Check on={on} />}
+                  <Avatar src={item.avatar} label={name} size={40} />
+                  <span className="flex min-w-0 flex-1 items-center gap-2 border-b border-line py-3 pr-4 md:border-0 md:py-2.5 md:pr-3">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[16px] md:text-[14px]">{name}</span>
+                      {remark && <span className="block truncate text-xs text-[#9b9b9b]">昵称：{nickName(item)}</span>}
+                    </span>
+                    {item.isGroup && <span className="shrink-0 rounded bg-[#f2f2f2] px-1.5 text-[11px] text-muted">群</span>}
+                    {item.isReceive && <span className="shrink-0 rounded bg-moss px-1.5 text-[11px] text-pine">接收</span>}
+                  </span>
+                </button>
               );
             })}
-          </tbody>
-        </table>
-      </div>
-      <div className="mt-3 flex gap-2 text-sm">
-        <button disabled={page <= 1} className="rounded-md border border-line px-3 py-1" onClick={() => setPage((p) => p - 1)}>上一页</button>
-        <span className="text-muted">共 {query.data?.total || 0}</span>
-        <button disabled={(query.data?.items.length || 0) < 50} className="rounded-md border border-line px-3 py-1" onClick={() => setPage((p) => p + 1)}>下一页</button>
-      </div>
-      {remarkWxid && (
-        <div className="fixed inset-0 z-40 grid place-items-center bg-black/30" onClick={() => setRemarkWxid("")}>
-          <div className="w-full max-w-sm rounded-2xl bg-card p-5" onClick={(e) => e.stopPropagation()}>
-            <h2 className="text-lg">修改好友备注</h2>
-            <p className="mt-1 text-xs text-muted">{remarkWxid}</p>
-            <input value={remarkText} onChange={(e) => setRemarkText(e.target.value)} className="mt-3 w-full rounded-lg border border-line px-3 py-2 text-sm" />
-            <div className="mt-4 flex justify-end gap-2">
-              <button className="rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => setRemarkWxid("")}>取消</button>
-              <button className="rounded-lg bg-pine px-3 py-1.5 text-sm text-white" onClick={async () => {
-                try {
-                  await api("/admin/api/friends/remark", { method: "POST", body: JSON.stringify({ wxid: remarkWxid, remark: remarkText }) });
-                  toast.success("备注已更新");
-                  setRemarkWxid("");
-                  client.invalidateQueries({ queryKey: ["contacts"] });
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "更新失败");
-                }
-              }}>保存</button>
+            {!items.length && <Empty>{query.isLoading ? "加载中…" : "没有联系人"}</Empty>}
+          </div>
+          <Pager page={page} total={query.data?.total || 0} size={SIZE} onChange={setPage} />
+        </div>
+        {selecting && (
+          <div className="pb-safe shrink-0 border-t border-line bg-bar">
+            <div className="flex items-center gap-2 px-3 py-2 text-sm">
+              <span className="text-muted">已选 {picked.length}</span>
+              <span className="ml-auto" />
+              <button disabled={!picked.length} className="rounded-md bg-pine px-2.5 py-1.5 text-white" onClick={() => setReceive(picked, true)}>接收</button>
+              <button disabled={!picked.length} className="rounded-md bg-white px-2.5 py-1.5" onClick={() => setReceive(picked, false)}>不接收</button>
+              <button disabled={!picked.length} className="rounded-md bg-white px-2.5 py-1.5" onClick={() => setLabelSheet(true)}>标签</button>
             </div>
           </div>
+        )}
+      </aside>
+      <section className={`${wxid ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 flex-col bg-paper md:flex md:bg-chat`}>
+        {wxid && contact ? (
+          <ContactDetail
+            key={contact.wxId}
+            item={contact}
+            labels={labelList}
+            onBack={closeDetail}
+            onReceive={(next) => setReceive([contact.wxId], next)}
+            onRemarked={(alias) => {
+              setChosen({ ...contact, alias });
+              client.invalidateQueries({ queryKey: ["contacts"] });
+            }}
+          />
+        ) : wxid ? (
+          <>
+            <PageHeader title="详细资料" onBack={closeDetail} backMobileOnly />
+            <Empty>{query.isLoading ? "加载中…" : "没有找到该联系人"}</Empty>
+          </>
+        ) : (
+          <div className="grid flex-1 place-items-center text-[#d6d6d6]">
+            <BookUser size={88} strokeWidth={1} />
+          </div>
+        )}
+      </section>
+      <Sheet open={labelSheet} onClose={() => setLabelSheet(false)} title={`加入标签（已选 ${picked.length}）`}>
+        <div className="flex flex-wrap gap-2">
+          {labelList.map((item) => (
+            <button key={item.id} className="rounded-full border border-line px-3 py-1.5 text-sm active:bg-pick" onClick={() => addToLabel(item)}>
+              {item.name}
+            </button>
+          ))}
+          {!labelList.length && <p className="text-sm text-muted">{labels.isError ? "标签获取失败" : "还没有标签"}</p>}
         </div>
-      )}
+        <div className="mt-4 flex gap-2">
+          <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} placeholder="新标签名" className={inputCls} />
+          <button className={`${btnPlain} shrink-0`} onClick={createLabel}>新建</button>
+        </div>
+      </Sheet>
     </div>
+  );
+}
+
+function ContactDetail({
+  item,
+  labels,
+  onBack,
+  onReceive,
+  onRemarked,
+}: {
+  item: Contact;
+  labels: Label[];
+  onBack: () => void;
+  onReceive: (next: boolean) => void;
+  onRemarked: (alias: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [remarkText, setRemarkText] = useState(item.alias || "");
+  const name = displayName(item);
+  const remark = remarkName(item);
+  const labelNames = (item.labelIds || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean)
+    .map((id) => labels.find((l) => l.id === id)?.name || id)
+    .join("，");
+  const chatHref = `/messages/?kind=chat&peer=${encodeURIComponent(item.wxId)}&name=${encodeURIComponent(name)}`;
+
+  async function saveRemark() {
+    try {
+      await api("/admin/api/friends/remark", { method: "POST", body: JSON.stringify({ wxid: item.wxId, remark: remarkText }) });
+      toast.success("备注已更新");
+      setEditing(false);
+      onRemarked(remarkText);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "更新失败");
+    }
+  }
+
+  return (
+    <>
+      <PageHeader title="" onBack={onBack} backMobileOnly className="border-b-0 bg-card md:bg-chat" />
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="mx-auto w-full max-w-xl md:py-8">
+          <div className="flex items-start gap-4 bg-card px-6 pb-7 pt-3 md:rounded-lg md:border md:border-line md:pt-6">
+            <Avatar src={item.avatar} label={name} size={64} />
+            <div className="min-w-0 flex-1 pt-0.5">
+              <h2 className="truncate text-[20px] font-medium">{name}</h2>
+              {remark && <p className="mt-1 truncate text-sm text-muted">昵称：{nickName(item)}</p>}
+              <p className="mt-1 select-all break-all text-sm text-muted">微信号：{item.wxId}</p>
+            </div>
+          </div>
+          <CellGroup>
+            {!item.isGroup && <Cell label="备注" value={remark || "未设置"} onClick={() => setEditing(true)} />}
+            <Cell label="标签" value={labelNames || "无"} chevron={false} />
+            <Cell label="类型" value={item.isGroup ? "群聊" : "个人"} chevron={false} />
+          </CellGroup>
+          <CellGroup>
+            <Cell label="接收消息" desc="开启后该联系人的消息会被收录和推送" value={<Switch checked={!!item.isReceive} onChange={onReceive} />} chevron={false} />
+          </CellGroup>
+          <div className="mt-6 px-4 md:px-0">
+            <Link href={chatHref} className={`${btnPrimary} block py-3 text-center text-[16px]`}>
+              发消息
+            </Link>
+          </div>
+        </div>
+      </div>
+      <Sheet open={editing} onClose={() => setEditing(false)} title="设置备注">
+        <input value={remarkText} onChange={(e) => setRemarkText(e.target.value)} className={inputCls} autoFocus />
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button className={btnPlain} onClick={() => setEditing(false)}>取消</button>
+          <button className={btnPrimary} onClick={saveRemark}>保存</button>
+        </div>
+      </Sheet>
+    </>
   );
 }

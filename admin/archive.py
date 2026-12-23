@@ -6,8 +6,33 @@ from loguru import logger
 
 import config
 from admin.hub import hub
+from admin.message_summary import display_text
 from admin.store import message_store
 from api.wechat_download import chunked_download, dated_media_dir
+
+
+def _media_meta(content) -> Tuple[str, str]:
+    """提取下载所需的 CDN 文件号和媒体种类。"""
+    if not isinstance(content, dict):
+        return "", ""
+    msg = content.get("msg") or {}
+    if not isinstance(msg, dict):
+        msg = {}
+    img = msg.get("img")
+    video = msg.get("videomsg")
+    emoji = msg.get("emoji")
+    if isinstance(img, dict) and img:
+        cdn = img.get("cdnbigimgurl") or img.get("cdnmidimgurl") or img.get("cdnthumburl") or ""
+        return str(cdn)[:1000], "image"
+    if isinstance(video, dict) and video:
+        cdn = video.get("cdnvideourl") or video.get("cdnthumburl") or ""
+        return str(cdn)[:1000], "video"
+    if isinstance(emoji, dict) and emoji:
+        cdn = emoji.get("cdnurl") or emoji.get("encrypturl") or emoji.get("thumburl") or ""
+        if isinstance(cdn, str):
+            cdn = cdn.replace("&amp;", "&")
+        return str(cdn)[:1000], "emoji"
+    return "", ""
 
 
 def summarize(msg_type, content, push_content: str) -> Tuple[str, str, str]:
@@ -16,84 +41,9 @@ def summarize(msg_type, content, push_content: str) -> Tuple[str, str, str]:
     结构化消息（文件/引用/表情等）不能只依赖 PushContent，否则 PushContent
     为空时 text 会落成空串，管理台消息列表就会出现只有名字和时间的空气泡。
     """
-    cdn = ""
-    kind = ""
-    push = (push_content or "").strip()
-    text = ""
-
-    if isinstance(content, dict):
-        msg = content.get("msg") or {}
-        if not isinstance(msg, dict):
-            msg = {}
-        img = msg.get("img")
-        video = msg.get("videomsg")
-        emoji = msg.get("emoji")
-        appmsg = msg.get("appmsg")
-
-        if isinstance(img, dict) and img:
-            kind = "image"
-            cdn = img.get("cdnbigimgurl") or img.get("cdnmidimgurl") or img.get("cdnthumburl") or ""
-            text = push or "[图片]"
-        elif isinstance(video, dict) and video:
-            kind = "video"
-            cdn = video.get("cdnvideourl") or video.get("cdnthumburl") or ""
-            text = push or "[视频]"
-        elif isinstance(emoji, dict) and emoji:
-            kind = "emoji"
-            cdn = emoji.get("cdnurl") or emoji.get("encrypturl") or emoji.get("thumburl") or ""
-            if isinstance(cdn, str):
-                cdn = cdn.replace("&amp;", "&")
-            # 留给下载任务；列表摘要仍用 push / 描述
-            desc = emoji.get("desc") or emoji.get("en_desc") or ""
-            if isinstance(desc, dict):
-                desc = ""
-            desc = str(desc).strip()
-            text = push or (f"[{desc}]" if desc else "[表情]")
-        elif isinstance(appmsg, dict):
-            app_type = str(appmsg.get("type") or "")
-            title = appmsg.get("title") or ""
-            if isinstance(title, dict):
-                title = ""
-            title = str(title).strip()
-            if app_type == "6":
-                text = push or (f"[文件] {title}" if title else "[文件]")
-            elif app_type == "57":
-                # 回复正文；被引用内容由前端 rich 卡片展示
-                text = title or push or "[引用]"
-            elif app_type in ("5", "33", "36"):
-                text = (f"[链接] {title}" if title else (push or "[链接]"))
-            elif title:
-                text = push or title
-            else:
-                text = push or "[应用消息]"
-        elif isinstance(content.get("sysmsg"), dict):
-            revoke = content["sysmsg"].get("revokemsg") or {}
-            if isinstance(revoke, dict) and revoke.get("replacemsg"):
-                text = str(revoke.get("replacemsg"))
-            else:
-                text = push or "[系统消息]"
-        else:
-            text = push
-    elif isinstance(content, str):
-        text = content
-    else:
-        text = push
-
-    if not (text or "").strip():
-        fallback = {
-            3: "[图片]",
-            34: "[语音]",
-            42: "[名片]",
-            43: "[视频]",
-            47: "[表情]",
-            48: "[位置]",
-            49: "[应用消息]",
-            2000: "[转账]",
-            2001: "[红包]",
-            "revokemsg": "[撤回]",
-        }
-        text = fallback.get(msg_type) or (f"[{msg_type}]" if msg_type not in (None, "") else "[消息]")
-
+    cdn, kind = _media_meta(content)
+    raw_xml = content if isinstance(content, str) else ""
+    text = display_text(msg_type, content, push_content or "", raw_xml)
     return text[:2000], str(cdn)[:1000], kind
 
 
@@ -131,7 +81,7 @@ async def archive_incoming(
         "create_time": create_time or 0,
         "text": text,
         "cdn_file": cdn_file,
-        "raw_xml": (raw_xml or "")[:20000],
+        "raw_xml": (raw_xml or "")[:200000],
     })
     item = message_store.get(str(msg_id)) or {}
     try:

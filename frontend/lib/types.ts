@@ -69,6 +69,8 @@ export type Conversation = {
   create_time: number;
   total: number;
   unread?: number;
+  kind?: "group" | "private" | "official";
+  sender_name?: string;
   customName?: string;
   groupName?: string;
   avatar?: string;
