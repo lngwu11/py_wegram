@@ -17,9 +17,9 @@ _THUMB_RE = re.compile(
     re.I | re.S,
 )
 _APP_TYPE_RE = re.compile(r"<type(?:\s[^>]*)?>\s*(?:<!\[CDATA\[(\d+)\]\]>|(\d+))\s*</type>", re.I)
-_EMOJI_CDN_RE = re.compile(r'\bcdnurl="([^"]+)"', re.I)
-_EMOJI_MD5_RE = re.compile(r'\bmd5="([^"]+)"', re.I)
-_EMOJI_DESC_RE = re.compile(r'\b(?:desc|en_desc)="([^"]+)"', re.I)
+_EMOJI_CDN_RE = re.compile(r'\b(?:cdnurl|encrypturl|thumburl)\s*=\s*"([^"]+)"', re.I)
+_EMOJI_MD5_RE = re.compile(r'\bmd5\s*=\s*"([^"]+)"', re.I)
+_EMOJI_DESC_RE = re.compile(r'\b(?:desc|en_desc)\s*=\s*"([^"]+)"', re.I)
 _REFER_DISPLAY_RE = re.compile(
     r"<displayname(?:\s[^>]*)?>\s*(?:<!\[CDATA\[(.*?)\]\]>|(.*?))\s*</displayname>",
     re.I | re.S,

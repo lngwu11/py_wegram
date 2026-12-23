@@ -14,7 +14,7 @@ from utils.wecom_notify import send_image, send_text
 # 轮询 / 冷却
 _POLL_INTERVAL = 2.0
 _QR_WAIT_SECONDS = 180
-_CHECK_INTERVAL = 30
+_CHECK_INTERVAL = 60
 _COOLDOWN_SECONDS = 120
 
 _lock = asyncio.Lock()

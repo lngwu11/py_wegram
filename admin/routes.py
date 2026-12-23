@@ -70,6 +70,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/admin/api/sync/all", admin_sync_all)
     app.router.add_get("/admin/api/sync/status", admin_sync_status)
     app.router.add_get("/admin/ws/messages", admin_message_ws)
+    app.router.add_get("/admin/media/sticker/{msg_id}", admin_sticker)
     app.router.add_get("/admin/media/{tail:.*}", admin_media)
     app.router.add_get(r"/admin/avatar/{wxid:.+}", admin_avatar)
     app.router.add_route("OPTIONS", "/admin/{tail:.*}", options_ok)
@@ -909,6 +910,16 @@ async def admin_message_ws(request):
     finally:
         await hub.unregister(ws)
     return ws
+
+
+async def admin_sticker(request):
+    from admin.sticker import ensure_sticker
+
+    msg_id = (request.match_info.get("msg_id") or "").strip()
+    path = await ensure_sticker(msg_id)
+    if not path:
+        return _json({"ok": False, "message": "表情不可用"}, status=404)
+    return web.FileResponse(path)
 
 
 async def admin_media(request):

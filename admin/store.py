@@ -366,6 +366,14 @@ class MessageStore:
             "items": [self._public_row(row) for row in rows],
         }
 
+    def raw_message(self, msg_id: str) -> Optional[dict]:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT msg_id, msg_type, media_path, raw_xml, create_time FROM messages WHERE msg_id=?",
+                (str(msg_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
     def get(self, msg_id: str) -> Optional[dict]:
         with self.lock:
             row = self.conn.execute(
@@ -387,6 +395,12 @@ class MessageStore:
                 item.get("mediaUrl") or "",
             )
             if rich:
+                # 自定义表情走本机地址：打开会话时再下载，过期的由前端退回文字
+                if rich.get("kind") == "emoji" and str(item.get("msg_type") or "") in ("47", "8"):
+                    local = item.get("mediaUrl") or ""
+                    rich["url"] = local or ("/admin/media/sticker/" + str(item.get("msg_id") or ""))
+                    if local:
+                        rich["mediaUrl"] = local
                 item["rich"] = rich
         except Exception:
             pass

@@ -190,7 +190,8 @@ async def _download_media(msg_id: str, kind: str, from_wxid: str, content: dict,
             )
             ok, path = _as_path(result)
         elif kind == "emoji":
-            path = await _download_emoji(msg_id, content, create_time)
+            from admin.sticker import ensure_sticker
+            path = await ensure_sticker(msg_id)
             ok = bool(path)
         else:
             return

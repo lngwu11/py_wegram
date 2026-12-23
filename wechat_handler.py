@@ -330,7 +330,7 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
             preview = format_log_content(msg_type, content, push_content)
             logger.info(
                 f"【{locale.type(msg_type)}】{msg_time} "
-                f"{contact_name}[{from_wxid}]/{sender_name}[{sender_wxid}]:"
+                f"{contact_name}[{from_wxid}]-{sender_name}[{sender_wxid}]:"
                 f"{preview}"
             )
 

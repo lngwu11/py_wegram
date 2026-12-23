@@ -3,6 +3,7 @@
 import { Newspaper } from "lucide-react";
 import { Avatar } from "@/components/avatar";
 import { Badge, Empty } from "@/components/ui";
+import { WxText } from "@/components/wx-text";
 import { listTime, useIsMobile } from "@/lib/nav";
 import type { Conversation } from "@/lib/types";
 
@@ -39,7 +40,9 @@ function Row({ title, preview, time, avatar, unread, dot, active, onClick }: Row
           <span className="min-w-0 flex-1 truncate text-[16px] leading-tight md:text-[14px]">{title}</span>
           <span className="shrink-0 text-[11px] text-[#b2b2b2]">{listTime(time)}</span>
         </span>
-        <span className="truncate text-[13px] leading-tight text-[#9b9b9b] md:text-[12px]">{preview || "\u00a0"}</span>
+        <span className="truncate text-[13px] leading-tight text-[#9b9b9b] md:text-[12px]">
+          {preview ? <WxText text={preview} size={16} /> : "\u00a0"}
+        </span>
       </span>
     </button>
   );

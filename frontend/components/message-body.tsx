@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { FileText } from "lucide-react";
 import type { MessageItem, MessageRich } from "@/lib/types";
+import { emojiOnly } from "@/lib/wechat-emoji";
+import { WxText } from "@/components/wx-text";
 
 function EmojiBody({ rich, fallback }: { rich: MessageRich; fallback: string }) {
   const src = rich.mediaUrl || rich.url || "";
@@ -60,11 +62,15 @@ function QuoteBody({ rich, mine }: { rich: MessageRich; mine: boolean }) {
   const ref = (rich.ref || "").trim();
   return (
     <span className={`flex max-w-full flex-col gap-1 ${mine ? "items-end" : "items-start"}`}>
-      {reply ? <span className={`bubble ${mine ? "bubble-out" : "bubble-in"}`}>{reply}</span> : null}
+      {reply ? (
+        <span className={`bubble ${mine ? "bubble-out" : "bubble-in"}`}>
+          <WxText text={reply} />
+        </span>
+      ) : null}
       {(author || ref) && (
         <span className="line-clamp-3 max-w-full rounded bg-[#e3e3e3] px-2 py-1.5 text-left text-xs text-[#7a7a7a]">
           {author ? `${author}：` : ""}
-          {ref || "…"}
+          {ref ? <WxText text={ref} size={16} /> : "…"}
         </span>
       )}
     </span>
@@ -79,9 +85,19 @@ export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }
   if (rich?.kind === "quote") return <QuoteBody rich={rich} mine={mine} />;
 
   const isImage = !!item.mediaUrl && /\.(png|jpg|jpeg|gif|webp)$/i.test(item.mediaUrl);
+  const text = item.text || "";
+  const plainEmoji = !!text && emojiOnly(text) && !item.mediaUrl;
   return (
     <span className={`flex max-w-full flex-col gap-1.5 ${mine ? "items-end" : "items-start"}`}>
-      {item.text ? <span className={`bubble ${mine ? "bubble-out" : "bubble-in"}`}>{item.text}</span> : null}
+      {text ? (
+        plainEmoji ? (
+          <WxText text={text} size={36} className="px-1" />
+        ) : (
+          <span className={`bubble ${mine ? "bubble-out" : "bubble-in"}`}>
+            <WxText text={text} />
+          </span>
+        )
+      ) : null}
       {item.mediaUrl &&
         (isImage ? (
           <a href={item.mediaUrl} target="_blank" rel="noreferrer" className="block">

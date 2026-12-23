@@ -3,7 +3,9 @@
 import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
+import { Smile } from "lucide-react";
 import { Avatar } from "@/components/avatar";
+import { EmojiPicker } from "@/components/emoji-picker";
 import { MessageBody } from "@/components/message-body";
 import { PageHeader } from "@/components/ui";
 import { chatTime, isMobileNow, useIsMobile } from "@/lib/nav";
@@ -147,6 +149,7 @@ export function ChatPanel({ title, isGroup, readOnly, items, hasMore, selfWxid, 
 function Composer({ onSend, onFocus }: { onSend: (text: string) => Promise<void>; onFocus: () => void }) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [picker, setPicker] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const ready = !!draft.trim();
 
@@ -161,6 +164,22 @@ function Composer({ onSend, onFocus }: { onSend: (text: string) => Promise<void>
     el.style.height = Math.min(el.scrollHeight, 120) + "px";
   }
 
+  function insertEmoji(token: string) {
+    const el = ref.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const next = draft.slice(0, start) + token + draft.slice(end);
+    setDraft(next);
+    requestAnimationFrame(() => {
+      const box = ref.current;
+      if (!box) return;
+      const caret = start + token.length;
+      if (!picker) box.focus();
+      box.setSelectionRange(caret, caret);
+      autosize();
+    });
+  }
+
   async function submit() {
     const text = draft.trim();
     if (!text || sending) return;
@@ -168,6 +187,7 @@ function Composer({ onSend, onFocus }: { onSend: (text: string) => Promise<void>
     try {
       await onSend(text);
       setDraft("");
+      setPicker(false);
       requestAnimationFrame(autosize);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "发送失败");
@@ -190,6 +210,22 @@ function Composer({ onSend, onFocus }: { onSend: (text: string) => Promise<void>
       }}
       className="pb-safe shrink-0 border-t border-line bg-bar md:bg-chat"
     >
+      <div className="hidden items-center px-4 pt-2 md:flex">
+        <button
+          type="button"
+          aria-label="表情"
+          title="表情"
+          onClick={() => setPicker((v) => !v)}
+          className={`grid h-8 w-8 place-items-center rounded-md ${picker ? "bg-[#e6e6e6] text-ink" : "text-[#7d7d7d] hover:bg-[#e6e6e6]"}`}
+        >
+          <Smile size={22} strokeWidth={1.6} />
+        </button>
+      </div>
+      {picker && (
+        <div className="hidden md:block">
+          <EmojiPicker onPick={insertEmoji} />
+        </div>
+      )}
       <div className="flex items-end gap-2 px-2 py-2 md:block md:p-0">
         <textarea
           ref={ref}
@@ -200,11 +236,22 @@ function Composer({ onSend, onFocus }: { onSend: (text: string) => Promise<void>
             autosize();
           }}
           onKeyDown={onKeyDown}
-          onFocus={onFocus}
+          onFocus={() => {
+            setPicker(false);
+            onFocus();
+          }}
           enterKeyHint="send"
           placeholder={isMobileNow() ? "" : "Enter 发送，Shift+Enter 换行"}
           className="block max-h-[120px] min-h-[38px] min-w-0 flex-1 resize-none rounded-md bg-white px-3 py-2 text-[16px] leading-[22px] outline-none md:h-32 md:max-h-none md:w-full md:rounded-none md:bg-transparent md:px-6 md:py-3 md:text-[14px] md:placeholder:text-[#c2c2c2]"
         />
+        <button
+          type="button"
+          aria-label="表情"
+          onClick={() => setPicker((v) => !v)}
+          className={`grid h-[38px] w-9 shrink-0 place-items-center md:hidden ${picker ? "text-pine" : "text-[#4c4c4c]"}`}
+        >
+          <Smile size={26} strokeWidth={1.6} />
+        </button>
         <div className={`${ready ? "" : "hidden"} md:flex md:justify-end md:px-6 md:pb-4`}>
           <button
             type="submit"
@@ -215,6 +262,11 @@ function Composer({ onSend, onFocus }: { onSend: (text: string) => Promise<void>
           </button>
         </div>
       </div>
+      {picker && (
+        <div className="md:hidden">
+          <EmojiPicker onPick={insertEmoji} />
+        </div>
+      )}
     </form>
   );
 }

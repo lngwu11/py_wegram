@@ -22,7 +22,7 @@ export default function OverviewPage() {
   const beat = useQuery({
     queryKey: ["heartbeat"],
     queryFn: () => api<{ lastHeartbeat: string }>("/admin/api/heartbeat-log"),
-    refetchInterval: 20000,
+    refetchInterval: 30000,
   });
   const flow = status.data?.flow || {};
   const scanning = flow.phase === "scan";
