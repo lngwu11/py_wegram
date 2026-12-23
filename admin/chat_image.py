@@ -1,0 +1,89 @@
+"""聊天图片按需落到本地。历史文件缺失时，打开会话再向协议服务补下。"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from typing import Optional
+
+from loguru import logger
+
+import config
+from admin.store import message_store
+from api.wechat_download import chunked_download, dated_media_dir
+from utils import message_formatter
+
+_FAIL_TTL = 10 * 60
+_failed: dict[str, float] = {}
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _lock(msg_id: str) -> asyncio.Lock:
+    lock = _locks.get(msg_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _locks[msg_id] = lock
+    return lock
+
+
+def _existing(media_path: str) -> str:
+    if not media_path:
+        return ""
+    full = os.path.realpath(os.path.join(config.ROOT, media_path.replace("/", os.sep)))
+    root = os.path.realpath(os.path.join(config.ROOT, "chat_images"))
+    if full != root and not full.startswith(root + os.sep):
+        return ""
+    return full if os.path.isfile(full) and os.path.getsize(full) > 0 else ""
+
+
+def _as_path(result) -> tuple[bool, str]:
+    if not result:
+        return False, ""
+    ok = bool(result[0])
+    path = result[1] if len(result) > 1 else ""
+    if ok and isinstance(path, str) and os.path.isfile(path):
+        return True, path
+    return False, ""
+
+
+async def ensure_image(msg_id: str) -> str:
+    """返回本地图片路径；文件仍在则直接用，缺失时再下载。"""
+    msg_id = str(msg_id or "").strip()
+    if not msg_id:
+        return ""
+    async with _lock(msg_id):
+        row = message_store.raw_message(msg_id)
+        if not row:
+            return ""
+        cached = _existing(row.get("media_path") or "")
+        if cached:
+            return cached
+        failed_at = _failed.get(msg_id) or 0
+        if failed_at and time.time() - failed_at < _FAIL_TTL:
+            return ""
+
+        raw_xml = row.get("raw_xml") or ""
+        data = message_formatter.xml_to_json(raw_xml, quiet=True)
+        if not isinstance(data, dict) or not isinstance((data.get("msg") or {}).get("img"), dict):
+            _failed[msg_id] = time.time()
+            return ""
+
+        from_wxid = row.get("from_wxid") or ""
+        save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_images"), row.get("create_time") or 0)
+        try:
+            result = await chunked_download(
+                "GET_IMAGE", msg_id, from_wxid, data, "img", "png", save_dir
+            )
+        except Exception as e:
+            logger.warning(f"图片按需下载失败 msg_id={msg_id}: {e}")
+            _failed[msg_id] = time.time()
+            return ""
+        ok, path = _as_path(result)
+        if not ok:
+            _failed[msg_id] = time.time()
+            return ""
+        rel = os.path.relpath(path, config.ROOT).replace("\\", "/")
+        message_store.update_media(msg_id, rel)
+        _failed.pop(msg_id, None)
+        return path

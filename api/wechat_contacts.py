@@ -55,7 +55,7 @@ def _contact_fields(contact: dict, fallback: str = "") -> UserInfo:
 
 def _openim_fallback_name(wxid: str) -> str:
     if wxid.endswith("@openim"):
-        return f"企微_{wxid[:-8]}"
+        return f"企微_{wxid[: -len('@openim')]}"
     return f"企微_{wxid}"
 
 
@@ -75,10 +75,12 @@ async def _search_openim_contact(wxid: str) -> Optional[UserInfo]:
     info = data.get("info") or data.get("Info") or {}
     if not isinstance(info, dict) or not info:
         return None
-    nickname = (
+    nickname = _text_field(
         info.get("Nickname")
         or info.get("nickname")
         or info.get("NickName")
+        or info.get("Remark")
+        or info.get("remark")
         or ""
     )
     avatar = (
@@ -150,8 +152,10 @@ async def get_user_info(towxids, chatroom: str = ""):
                 if i < len(contact_list) and isinstance(contact_list[i], dict):
                     fallback = _openim_fallback_name(wxid) if str(wxid).endswith("@openim") else f"微信_{wxid}"
                     info = _contact_fields(contact_list[i], fallback)
-                    # GetContact 对企微常空头像：再用 SearchQWContact
-                    if str(wxid).endswith("@openim") and is_placeholder_avatar(info.avatar_url):
+                    # GetContact 对企微常空头像/空昵称：再用 SearchQWContact
+                    if str(wxid).endswith("@openim") and (
+                        is_placeholder_avatar(info.avatar_url) or str(info.name).startswith("企微_")
+                    ):
                         searched = await _search_openim_contact(wxid)
                         if searched:
                             if searched.avatar_url:
@@ -173,7 +177,9 @@ async def get_user_info(towxids, chatroom: str = ""):
                 else towxids_str
             )
             info = _contact_fields(contact_list[0], fallback)
-            if str(towxids_str).endswith("@openim") and is_placeholder_avatar(info.avatar_url):
+            if str(towxids_str).endswith("@openim") and (
+                is_placeholder_avatar(info.avatar_url) or str(info.name).startswith("企微_")
+            ):
                 searched = await _search_openim_contact(towxids_str)
                 if searched:
                     if searched.avatar_url:

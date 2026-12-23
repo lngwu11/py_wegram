@@ -263,13 +263,12 @@ async function renderHome(seq) {
             <label class="label">固定设备 ID</label>
             <input id="device-id" type="text" value="${escapeHtml(status.deviceId || "")}" placeholder="与 wechat861 登录缓存使用同一个设备 ID">
             <div class="row actions">
-                <button class="primary" id="btn-twice">二次登录并开启心跳</button>
+                <button class="primary" id="btn-beat">开启自动心跳</button>
                 <button id="btn-qr">获取登录二维码</button>
                 <button id="btn-check">检测扫码</button>
-                <button id="btn-beat">开启自动心跳</button>
                 <button class="ghost" id="btn-refresh">刷新</button>
             </div>
-            ${flow.qrBase64 ? `<img class="qr" alt="登录二维码" src="${flow.qrBase64}">` : `<p class="hint spaced">二次登录失败后，在这里扫码。取码后会自动轮询扫码状态。</p>`}
+            ${flow.qrBase64 ? `<img class="qr" alt="登录二维码" src="${flow.qrBase64}">` : `<p class="hint spaced">心跳停止后请扫码重新登录。取码后会自动轮询扫码状态。</p>`}
             ${flow.needCode ? `<div class="row"><input id="code" type="text" placeholder="验证码"><button id="btn-code">提交验证码</button></div>` : ""}
             </div>
         </section>
@@ -283,7 +282,6 @@ async function renderHome(seq) {
         const node = document.getElementById("heartbeat");
         if (node && alive(seq)) node.textContent = status.lastHeartbeat || "无";
     });
-    document.getElementById("btn-twice").onclick = () => runLogin("/admin/api/login/twice");
     document.getElementById("btn-qr").onclick = async () => {
         try {
             await api("/admin/api/login/qr", { method: "POST", body: JSON.stringify({ deviceId: document.getElementById("device-id").value.trim() }) });

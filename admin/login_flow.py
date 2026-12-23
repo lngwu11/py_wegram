@@ -1,3 +1,4 @@
+import time
 from typing import Any, Optional
 
 import config
@@ -8,13 +9,21 @@ _WXID_KEYS = ("wxid", "Wxid", "userName", "UserName", "UserName_", "string")
 
 state = {
     "phase": "idle",
+    "step": "idle",
     "message": "",
     "uuid": "",
     "qrBase64": "",
     "needCode": False,
     "ticket": "",
     "officialUrl": "",
+    "scanStatus": None,
+    "updatedAt": 0,
 }
+
+
+def _set_state(**kwargs: Any) -> None:
+    state.update(kwargs)
+    state["updatedAt"] = int(time.time())
 
 
 def _looks_like_wxid(value: str) -> bool:
@@ -107,13 +116,23 @@ def _extract_verify_payload(result: dict) -> dict:
 
 
 async def _open_heartbeat(wxid: str) -> str:
+    _set_state(
+        phase="opening_heartbeat",
+        step="heartbeat",
+        message="登录已确认，正在开启自动心跳",
+        needCode=False,
+    )
     beat = await call_wechat_api.auto_heart_beat(wxid)
     if isinstance(beat, dict) and beat.get("Success"):
-        state["phase"] = "online"
-        state["message"] = "登录成功，已开启自动心跳"
-        state["qrBase64"] = ""
-        state["needCode"] = False
-        state["officialUrl"] = ""
+        _set_state(
+            phase="online",
+            step="online",
+            message="登录成功，已开启自动心跳",
+            qrBase64="",
+            needCode=False,
+            officialUrl="",
+            scanStatus=2,
+        )
         try:
             import wechat_syncer
             wechat_syncer.login_status = "online"
@@ -125,30 +144,13 @@ async def _open_heartbeat(wxid: str) -> str:
         except Exception:
             pass
         return state["message"]
-    message = beat.get("Message") if isinstance(beat, dict) else "开启自动心跳失败"
-    state["phase"] = "heartbeat_failed"
-    state["message"] = message or "开启自动心跳失败"
+    message = beat.get("Message") if isinstance(beat, dict) else "协议服务无响应，开启自动心跳失败"
+    _set_state(
+        phase="heartbeat_failed",
+        step="heartbeat",
+        message=message or "开启自动心跳失败，请检查协议服务后重试",
+    )
     return state["message"]
-
-
-async def relogin() -> dict:
-    """二次登录。成功后立刻开启自动心跳。"""
-    wxid = config.cfg.service.wxid
-    state["phase"] = "twice"
-    state["message"] = "正在二次登录"
-    state["needCode"] = False
-    result = await call_wechat_api.twice_login(wxid)
-    if isinstance(result, dict) and result.get("Success"):
-        found = _find_wxid(result.get("Data"))
-        if found and found != wxid:
-            apply_wxid(found)
-            wxid = found
-        await _open_heartbeat(wxid)
-        return public_state()
-    message = result.get("Message") if isinstance(result, dict) else "wechat881 无响应"
-    state["phase"] = "need_qr"
-    state["message"] = message or "二次登录失败，需要扫码"
-    return public_state()
 
 
 async def start_qr(device_id: str = "") -> dict:
@@ -158,72 +160,101 @@ async def start_qr(device_id: str = "") -> dict:
     以便后续掉线自动恢复能复用同一设备。
     """
     device_id = (device_id or config.cfg.service.device_id or "").strip()
-    state["phase"] = "qr"
-    state["message"] = "正在获取二维码" if device_id else "首次登录，正在生成设备并获取二维码"
-    state["needCode"] = False
-    state["ticket"] = ""
-    state["officialUrl"] = ""
+    _set_state(
+        phase="qr",
+        step="fetch_qr",
+        message="正在向协议服务申请登录二维码" if device_id else "首次登录，正在生成设备并申请二维码",
+        needCode=False,
+        ticket="",
+        officialUrl="",
+        scanStatus=None,
+        qrBase64="",
+    )
     result = await call_wechat_api.login_get_qr(device_id)
     data = result.get("Data") if isinstance(result, dict) else None
+    if not isinstance(result, dict):
+        _set_state(phase="failed", step="fetch_qr", message="获取二维码失败：协议服务无响应")
+        return public_state()
     if not isinstance(data, dict) or not data.get("Uuid"):
-        message = result.get("Message") if isinstance(result, dict) else "获取二维码失败"
-        state["phase"] = "failed"
-        state["message"] = message or "获取二维码失败"
+        message = result.get("Message") or "获取二维码失败"
+        _set_state(phase="failed", step="fetch_qr", message=message)
         return public_state()
     _persist_device_id_from_result(result)
-    state["uuid"] = data.get("Uuid") or ""
-    state["qrBase64"] = data.get("QrBase64") or ""
-    state["phase"] = "scan"
-    state["message"] = "请使用微信扫码"
+    _set_state(
+        uuid=data.get("Uuid") or "",
+        qrBase64=data.get("QrBase64") or "",
+        phase="scan",
+        step="wait_scan",
+        message="二维码已就绪，请使用手机微信扫码",
+        scanStatus=0,
+    )
     return public_state()
 
 
 async def check_qr() -> dict:
     uuid = state.get("uuid") or ""
     if not uuid:
-        state["message"] = "还没有二维码"
+        _set_state(phase="idle", step="idle", message="还没有二维码，请先点击获取二维码")
         return public_state()
     result = await call_wechat_api.login_check_qr(uuid)
     if not isinstance(result, dict):
-        state["message"] = "检测扫码失败"
+        _set_state(message="检测扫码失败：协议服务无响应，正在重试")
         return public_state()
     if result.get("Code") == -3:
         payload = _extract_verify_payload(result)
-        state["needCode"] = True
-        state["ticket"] = payload["ticket"]
-        state["officialUrl"] = payload["officialUrl"]
+        updates = {
+            "needCode": True,
+            "ticket": payload["ticket"],
+            "officialUrl": payload["officialUrl"],
+            "phase": "need_code",
+            "step": "verify",
+        }
         if payload["qrBase64"]:
-            state["qrBase64"] = payload["qrBase64"]
-        state["phase"] = "need_code"
+            updates["qrBase64"] = payload["qrBase64"]
         if payload["officialUrl"]:
-            state["message"] = "请用微信打开官方安全验证链接（或扫描返回的验证二维码），完成后将自动继续检测"
+            updates["message"] = "需要官方安全验证：请用微信打开验证链接，完成后会自动继续检测"
         else:
-            state["message"] = result.get("Message") or "请完成安全验证"
+            updates["message"] = result.get("Message") or "扫码后需要安全验证，请按页面提示完成"
+        _set_state(**updates)
         return public_state()
-    # CheckSecManualAuth 成功文案为「登录成功」；兼容 Message 含登录成功
     msg = result.get("Message") or ""
     if result.get("Success") and ("登录成功" in msg):
         wxid = _find_wxid(result.get("Data")) or config.cfg.service.wxid
         if wxid:
             apply_wxid(wxid)
+        _set_state(phase="opening_heartbeat", step="confirm", message="手机已确认，正在完成登录", scanStatus=2)
         await _open_heartbeat(wxid)
         return public_state()
-    # 等待中：status=0/1 也可能 Success=true、Message=成功，需看 Data.status
     status = _scan_status(result)
     if status == 2 and result.get("Success"):
         wxid = _find_wxid(result.get("Data")) or config.cfg.service.wxid
         if wxid:
             apply_wxid(wxid)
+        _set_state(phase="opening_heartbeat", step="confirm", message="手机已确认，正在完成登录", scanStatus=2)
         await _open_heartbeat(wxid)
         return public_state()
     if status == 1:
-        state["phase"] = "scan"
-        state["message"] = "已扫码，等待手机确认"
-    elif status == 0:
-        state["phase"] = "scan"
-        state["message"] = "等待扫码"
-    else:
-        state["message"] = msg or "等待扫码"
+        _set_state(phase="scan", step="wait_confirm", message="已扫码，请在手机微信上确认登录", scanStatus=1)
+        return public_state()
+    if status == 0:
+        _set_state(phase="scan", step="wait_scan", message="等待扫码：请使用手机微信扫描下方二维码", scanStatus=0)
+        return public_state()
+    if status in (3, 4) or (not result.get("Success") and any(token in msg for token in ("未找到登录信息", "过期", "失效", "超时"))):
+        _set_state(
+            phase="expired",
+            step="wait_scan",
+            message="二维码已失效或登录会话过期，请重新获取二维码",
+            scanStatus=status,
+            qrBase64="",
+        )
+        return public_state()
+    if not result.get("Success"):
+        _set_state(message=f"检测扫码异常：{msg or '协议返回失败'}，正在重试", scanStatus=status)
+        return public_state()
+    if status is None:
+        _set_state(message=msg or "正在检测扫码状态")
+        return public_state()
+    _set_state(message=f"扫码状态未识别（status={status}），正在继续检测", scanStatus=status)
     return public_state()
 
 
@@ -231,11 +262,10 @@ async def submit_code(code: str) -> dict:
     """旧版短信验证码提交；wechat881 官方安全验证场景应继续轮询 check_qr。"""
     code = (code or "").strip()
     if not code:
-        state["message"] = "验证码为空"
+        _set_state(message="验证码为空，请填写后再提交")
         return public_state()
-    # 若已有官方验证链接，优先提示用户去微信完成验证并继续轮询
     if state.get("officialUrl"):
-        state["message"] = "请在微信内完成官方安全验证，无需提交验证码；正在继续检测…"
+        _set_state(message="请在微信内完成官方安全验证，无需提交验证码；正在继续检测")
         return await check_qr()
     result = await call_wechat_api.login_verify_code(
         state.get("uuid") or "", code, state.get("ticket") or ""
@@ -246,8 +276,8 @@ async def submit_code(code: str) -> dict:
             apply_wxid(wxid)
         await _open_heartbeat(wxid)
         return public_state()
-    message = result.get("Message") if isinstance(result, dict) else "验证码提交失败"
-    state["message"] = message or "验证码提交失败"
+    message = result.get("Message") if isinstance(result, dict) else "验证码提交失败：协议服务无响应"
+    _set_state(phase="need_code", step="verify", message=message or "验证码提交失败")
     return public_state()
 
 
@@ -263,11 +293,14 @@ def public_state() -> dict:
         qr = "data:image/jpg;base64," + qr
     return {
         "phase": state.get("phase"),
+        "step": state.get("step") or state.get("phase"),
         "message": state.get("message"),
         "uuid": state.get("uuid"),
         "qrBase64": qr,
         "needCode": bool(state.get("needCode")),
         "officialUrl": state.get("officialUrl") or "",
+        "scanStatus": state.get("scanStatus"),
+        "updatedAt": int(state.get("updatedAt") or 0),
         "wxid": config.cfg.service.wxid,
         "deviceId": config.cfg.service.device_id,
     }

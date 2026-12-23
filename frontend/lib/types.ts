@@ -1,9 +1,13 @@
 export type LoginFlow = {
   phase?: string;
+  step?: string;
   message?: string;
   uuid?: string;
   qrBase64?: string;
   needCode?: boolean;
+  officialUrl?: string;
+  scanStatus?: number | null;
+  updatedAt?: number;
   wxid?: string;
   deviceId?: string;
 };
@@ -50,6 +54,7 @@ export type MessageRich = {
 
 export type MessageItem = {
   msg_id: string;
+  msg_type?: string;
   from_wxid: string;
   to_wxid: string;
   sender_wxid: string;

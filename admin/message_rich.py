@@ -246,9 +246,14 @@ def build_rich(msg_type: Any, raw_xml: str, text: str = "", media_url: str = "")
         rich = _rich_from_regex(msg_type, raw_xml or "", text or "", media_url)
 
     # 文本本身是 [敲打] 这类括号表情，且没有解析出图片时，标成 emoji 文案样式
+    # [图片]/[视频] 等是媒体占位，不能当成表情，否则页面只显示文字、无法点开大图
+    _MEDIA_PLACEHOLDERS = {"[图片]", "[视频]", "[文件]", "[语音]", "[动画表情]", "[表情]"}
     if not rich:
         t = (text or "").strip()
-        if re.fullmatch(r"\[[^\[\]\n]{1,16}\]", t):
+        mt = str(msg_type or "")
+        if mt in ("3", "43", "34", "6") or t in _MEDIA_PLACEHOLDERS or (media_url and "/chat_images/" in media_url):
+            rich = None
+        elif re.fullmatch(r"\[[^\[\]\n]{1,16}\]", t):
             rich = {"kind": "emoji", "url": "", "desc": t, "text": t, "mediaUrl": media_url}
 
     if rich and media_url and rich.get("kind") == "emoji" and not rich.get("url"):

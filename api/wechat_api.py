@@ -17,7 +17,6 @@ class WeChatAPIPaths:
     AUTO_HEART_BEAT_LOG = "/Login/AutoHeartBeatLog"
     HEART_BEAT_SILENT = "/Login/HeartBeatSilent"
     CLOSE_AUTO_HEART_BEAT = "/Login/CloseAutoHeartBeat"
-    TWICE_LOGIN = "/Login/LoginTwiceAutoAuth"
     LOGIN_GET_QR = "/Login/LoginGetQR"
     LOGIN_CHECK_QR = "/Login/LoginCheckQR"
     LOGIN_VERIFY_CODE = "/Login/YPayVerificationcode"

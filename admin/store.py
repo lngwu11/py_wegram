@@ -129,6 +129,52 @@ class MessageStore:
             )
             self.conn.commit()
 
+    def latest_real_name(self, wxid: str) -> str:
+        wxid = (wxid or "").strip()
+        if not wxid:
+            return ""
+        with self.lock:
+            row = self.conn.execute(
+                """
+                SELECT sender_name, contact_name FROM messages
+                WHERE sender_wxid=? OR from_wxid=? OR to_wxid=?
+                ORDER BY create_time DESC, msg_id DESC
+                LIMIT 30
+                """,
+                (wxid, wxid, wxid),
+            ).fetchall()
+        for item in row:
+            for key in ("sender_name", "contact_name"):
+                name = (item[key] or "").strip()
+                if name and not name.startswith("微信_") and not name.startswith("企微_") and name != wxid:
+                    return name
+        return ""
+
+    def replace_placeholder_names(self, wxid: str, name: str) -> int:
+        wxid = (wxid or "").strip()
+        name = (name or "").strip()
+        if not wxid or not name:
+            return 0
+        with self.lock:
+            cur = self.conn.execute(
+                """
+                UPDATE messages
+                SET
+                    contact_name=CASE
+                        WHEN (from_wxid=? OR to_wxid=?)
+                             AND (contact_name IS NULL OR contact_name='' OR contact_name LIKE '微信_%' OR contact_name LIKE '企微_%' OR contact_name=?)
+                        THEN ? ELSE contact_name END,
+                    sender_name=CASE
+                        WHEN sender_wxid=?
+                             AND (sender_name IS NULL OR sender_name='' OR sender_name LIKE '微信_%' OR sender_name LIKE '企微_%' OR sender_name=?)
+                        THEN ? ELSE sender_name END
+                WHERE sender_wxid=? OR from_wxid=? OR to_wxid=?
+                """,
+                (wxid, wxid, wxid, name, wxid, wxid, name, wxid, wxid, wxid),
+            )
+            self.conn.commit()
+            return int(cur.rowcount or 0)
+
     def update_media(self, msg_id: str, media_path: str) -> None:
         with self.lock:
             self.conn.execute(
@@ -369,7 +415,7 @@ class MessageStore:
     def raw_message(self, msg_id: str) -> Optional[dict]:
         with self.lock:
             row = self.conn.execute(
-                "SELECT msg_id, msg_type, media_path, raw_xml, create_time FROM messages WHERE msg_id=?",
+                "SELECT msg_id, msg_type, media_path, raw_xml, create_time, from_wxid, to_wxid FROM messages WHERE msg_id=?",
                 (str(msg_id),),
             ).fetchone()
         return dict(row) if row else None
@@ -394,6 +440,10 @@ class MessageStore:
                 item.get("text") or "",
                 item.get("mediaUrl") or "",
             )
+            if rich:
+                # 图片消息即使摘要是 [图片]，也按图片展示，不走表情分支
+                if str(item.get("msg_type") or "") == "3" or (item.get("mediaUrl") or "").find("/chat_images/") >= 0:
+                    rich = None
             if rich:
                 # 自定义表情走本机地址：打开会话时再下载，过期的由前端退回文字
                 if rich.get("kind") == "emoji" and str(item.get("msg_type") or "") in ("47", "8"):

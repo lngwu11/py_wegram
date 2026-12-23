@@ -42,7 +42,6 @@ def register(app: web.Application) -> None:
     app.router.add_get("/admin/api/messages/unread", admin_unread_total)
     app.router.add_get("/admin/api/plugins", admin_plugins)
     app.router.add_put("/admin/api/plugins/{pid}", admin_plugin_update)
-    app.router.add_post("/admin/api/login/twice", admin_login_twice)
     app.router.add_post("/admin/api/login/qr", admin_login_qr)
     app.router.add_post("/admin/api/login/check", admin_login_check)
     app.router.add_post("/admin/api/login/code", admin_login_code)
@@ -71,6 +70,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/admin/api/sync/status", admin_sync_status)
     app.router.add_get("/admin/ws/messages", admin_message_ws)
     app.router.add_get("/admin/media/sticker/{msg_id}", admin_sticker)
+    app.router.add_get("/admin/media/image/{msg_id}", admin_image)
     app.router.add_get("/admin/media/{tail:.*}", admin_media)
     app.router.add_get(r"/admin/avatar/{wxid:.+}", admin_avatar)
     app.router.add_route("OPTIONS", "/admin/{tail:.*}", options_ok)
@@ -346,6 +346,7 @@ def _contact_avatar(wxid: str, chatroom_id: str = "") -> str:
 
 async def admin_conversations(request):
     from utils.contact_manager import is_placeholder_name
+    from utils.display_name import local_display_name, remember_display_name, resolve_display_name
 
     kind = request.query.get("kind") or "group"
     if kind not in ("group", "private", "official", "chat"):
@@ -354,7 +355,7 @@ async def admin_conversations(request):
     rows = message_store.list_peers(kind, config.cfg.service.wxid)
     profiles = load_profiles()
     # 占位名/缺头像主动补资料（含公众号 gh_、群头像），单次最多几个
-    refresh_budget = 5
+    refresh_budget = 8
     for row in rows:
         peer = row["peer"]
         is_group = peer.endswith("@chatroom")
@@ -366,22 +367,37 @@ async def admin_conversations(request):
             row["title"] = row["customName"] or row["groupName"] or peer
         else:
             contact = contact_manager.wxid_to_contact.get(peer) or {}
-            title = contact.get("name") or row.get("contact_name") or peer
+            title = (
+                local_display_name(peer, contact.get("name") or row.get("contact_name") or "")
+                or contact.get("name")
+                or row.get("contact_name")
+                or peer
+            )
+            if is_placeholder_name(title, peer):
+                from utils.display_name import fallback_name
+
+                title = fallback_name(peer) or title
             row["title"] = title
             row["groupName"] = ""
             row["customName"] = ""
+            if not is_placeholder_name(title, peer) and is_placeholder_name(
+                contact.get("name") or row.get("contact_name") or "", peer
+            ):
+                await remember_display_name(peer, title)
 
         avatar = _contact_avatar(peer)
         need = (not avatar) or (
             not is_group and is_placeholder_name(row.get("title") or "", peer)
         )
         if refresh_budget > 0 and need:
-            refreshed = await contact_manager.refresh_placeholder_contact(peer)
+            if not is_group:
+                row["title"] = await resolve_display_name(
+                    peer, stored=row.get("title") or "", refresh=True
+                )
+            else:
+                await contact_manager.refresh_placeholder_contact(peer)
             refresh_budget -= 1
-            if refreshed:
-                if not is_group and refreshed.get("name"):
-                    row["title"] = refreshed["name"]
-                avatar = _contact_avatar(peer)
+            avatar = _contact_avatar(peer)
         row["avatar"] = avatar
     return _json(rows)
 
@@ -503,6 +519,19 @@ async def admin_messages(request):
                     from loguru import logger
                     logger.warning(f"群成员头像同步跳过 peer={peer}: {e}")
         page["items"] = await _enrich_message_avatars(page.get("items") or [], peer)
+        from utils.contact_manager import is_placeholder_name
+        from utils.display_name import local_display_name
+
+        for item in page["items"]:
+            sender = item.get("sender_wxid") or ""
+            if sender and is_placeholder_name(item.get("sender_name") or "", sender):
+                hit = local_display_name(sender, item.get("sender_name") or "")
+                if hit:
+                    item["sender_name"] = hit
+            if peer and not peer.endswith("@chatroom") and is_placeholder_name(item.get("contact_name") or "", peer):
+                hit = local_display_name(peer, item.get("contact_name") or "")
+                if hit:
+                    item["contact_name"] = hit
         return _json({"peer": peer, **page})
     page = _page(request)
     size = _size(request)
@@ -527,10 +556,6 @@ async def admin_mark_read(request):
 
 async def admin_unread_total(_request):
     return _json({"total": message_store.unread_total(config.cfg.service.wxid)})
-
-
-async def admin_login_twice(_request):
-    return _json(await login_flow.relogin())
 
 
 async def admin_login_qr(request):
@@ -919,6 +944,16 @@ async def admin_sticker(request):
     path = await ensure_sticker(msg_id)
     if not path:
         return _json({"ok": False, "message": "表情不可用"}, status=404)
+    return web.FileResponse(path)
+
+
+async def admin_image(request):
+    from admin.chat_image import ensure_image
+
+    msg_id = (request.match_info.get("msg_id") or "").strip()
+    path = await ensure_image(msg_id)
+    if not path:
+        return _json({"ok": False, "message": "图片不可用"}, status=404)
     return web.FileResponse(path)
 
 

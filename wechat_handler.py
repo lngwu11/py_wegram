@@ -118,7 +118,11 @@ def extract_message(data):
             'ToUserName': data.get('ToUserName', {}).get('string', ''),
             'MsgType': data.get('MsgType'),
             'Content': data.get('Content', {}).get('string', ''),
-            'PushContent': data.get('PushContent', ''),
+            'PushContent': (
+                data.get('PushContent', {}).get('string', '')
+                if isinstance(data.get('PushContent'), dict)
+                else (data.get('PushContent') or '')
+            ),
             'CreateTime': data.get('CreateTime'),
         }
 
@@ -156,9 +160,13 @@ async def _get_contact_info(wxid: str, content: dict, push_content: str) -> tupl
             contact_name = refreshed.get("name") or contact_name
             avatar_url = refreshed.get("avatarLink") or avatar_url
 
-    # 从推送内容获取用户名称
-    if is_placeholder_name(contact_name, wxid) and push_content:
-        contact_name = push_content.split(" : ")[0].split("さん")[0]
+    # 接口仍给不出昵称时，用本地群成员/历史消息/日志，以及 PushContent
+    if is_placeholder_name(contact_name, wxid):
+        from utils.display_name import resolve_display_name
+
+        contact_name = await resolve_display_name(
+            wxid, stored=contact_name, push_content=push_content or "", refresh=False
+        )
 
     # 服务通知
     if wxid == "service_notification":
@@ -198,7 +206,9 @@ async def _get_sender_info(from_wxid: str, sender_wxid: str, contact_name: str =
             else:
                 sender_name = await group_manager.get_display_name(from_wxid, sender_wxid)
                 if not sender_name:
-                    sender_name = (refreshed or contact_saved or {}).get("name") or "未知用户"
+                    from utils.display_name import local_display_name
+
+                    sender_name = local_display_name(sender_wxid) or (refreshed or contact_saved or {}).get("name") or "未知用户"
 
     return sender_name
 

@@ -4,22 +4,84 @@ import { useState } from "react";
 import { FileText } from "lucide-react";
 import type { MessageItem, MessageRich } from "@/lib/types";
 import { emojiOnly } from "@/lib/wechat-emoji";
+import { ImageViewer } from "@/components/image-viewer";
 import { WxText } from "@/components/wx-text";
 
-function EmojiBody({ rich, fallback }: { rich: MessageRich; fallback: string }) {
-  const src = rich.mediaUrl || rich.url || "";
-  const [broken, setBroken] = useState(false);
-  if (!src || broken) {
-    return <span className="inline-block px-1 text-3xl leading-none">{rich.desc || rich.text || fallback || "表情"}</span>;
+function isChatPhoto(item: MessageItem) {
+  const url = item.mediaUrl || "";
+  const text = (item.text || "").trim();
+  if (String(item.msg_type || "") === "3") return true;
+  if (text === "[图片]") return true;
+  if (url.includes("/chat_images/")) return true;
+  return false;
+}
+
+function PreviewImage({
+  src,
+  fallbackSrc,
+  alt,
+  className,
+  brokenText,
+}: {
+  src: string;
+  fallbackSrc?: string;
+  alt: string;
+  className: string;
+  brokenText: string;
+}) {
+  const [current, setCurrent] = useState(src);
+  const [broken, setBroken] = useState(!src && !fallbackSrc);
+  const [preview, setPreview] = useState(false);
+
+  if (broken || !current) {
+    return <span className="inline-block px-1 text-3xl leading-none">{brokenText}</span>;
   }
+
   return (
-    <img
+    <>
+      <button type="button" className="block" onClick={() => setPreview(true)} aria-label="查看大图">
+        <img
+          src={current}
+          alt={alt}
+          className={className}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (fallbackSrc && current !== fallbackSrc) {
+              setCurrent(fallbackSrc);
+              return;
+            }
+            setBroken(true);
+          }}
+        />
+      </button>
+      {preview ? <ImageViewer src={current} alt={alt} onClose={() => setPreview(false)} /> : null}
+    </>
+  );
+}
+
+function EmojiBody({ rich, fallback, msgId }: { rich: MessageRich; fallback: string; msgId: string }) {
+  const src = rich.mediaUrl || rich.url || (msgId ? `/admin/media/sticker/${msgId}` : "");
+  return (
+    <PreviewImage
       src={src}
       alt={rich.desc || rich.text || "表情"}
       className="max-h-32 max-w-[8rem] object-contain"
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      onError={() => setBroken(true)}
+      brokenText={rich.desc || rich.text || fallback || "表情"}
+    />
+  );
+}
+
+function PhotoBody({ item }: { item: MessageItem }) {
+  const src = item.mediaUrl || "";
+  const fallback = item.msg_id ? `/admin/media/image/${item.msg_id}` : "";
+  return (
+    <PreviewImage
+      src={src || fallback}
+      fallbackSrc={src && fallback && src !== fallback ? fallback : ""}
+      alt="图片"
+      className="max-h-52 max-w-[min(60vw,240px)] rounded-md"
+      brokenText="[图片]"
     />
   );
 }
@@ -79,17 +141,21 @@ function QuoteBody({ rich, mine }: { rich: MessageRich; mine: boolean }) {
 
 export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }) {
   const rich = item.rich;
+  const photo = isChatPhoto(item);
 
-  if (rich?.kind === "emoji") return <EmojiBody rich={rich} fallback={item.text} />;
+  if (!photo && rich?.kind === "emoji") return <EmojiBody rich={rich} fallback={item.text} msgId={item.msg_id} />;
   if (rich?.kind === "link") return <LinkCard rich={rich} />;
   if (rich?.kind === "quote") return <QuoteBody rich={rich} mine={mine} />;
 
-  const isImage = !!item.mediaUrl && /\.(png|jpg|jpeg|gif|webp)$/i.test(item.mediaUrl);
+  const isImage =
+    photo ||
+    (!!item.mediaUrl &&
+      (/\.(png|jpg|jpeg|gif|webp)(\?|$)/i.test(item.mediaUrl) || item.mediaUrl.includes("/chat_images/")));
   const text = item.text || "";
-  const plainEmoji = !!text && emojiOnly(text) && !item.mediaUrl;
+  const plainEmoji = !!text && emojiOnly(text) && !item.mediaUrl && !photo;
   return (
     <span className={`flex max-w-full flex-col gap-1.5 ${mine ? "items-end" : "items-start"}`}>
-      {text ? (
+      {text && !photo ? (
         plainEmoji ? (
           <WxText text={text} size={36} className="px-1" />
         ) : (
@@ -98,22 +164,18 @@ export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }
           </span>
         )
       ) : null}
-      {item.mediaUrl &&
-        (isImage ? (
-          <a href={item.mediaUrl} target="_blank" rel="noreferrer" className="block">
-            <img alt="" src={item.mediaUrl} loading="lazy" className="max-h-52 max-w-[min(60vw,240px)] rounded-md" />
-          </a>
-        ) : (
-          <a
-            className="flex w-[220px] items-center gap-3 rounded-md bg-white px-3 py-2.5 text-sm text-ink no-underline"
-            href={item.mediaUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <span className="min-w-0 flex-1 truncate">{item.mediaUrl.split("/").pop() || "文件"}</span>
-            <FileText size={30} className="shrink-0 text-[#4a90e2]" strokeWidth={1.4} />
-          </a>
-        ))}
+      {isImage ? <PhotoBody item={item} /> : null}
+      {!isImage && item.mediaUrl ? (
+        <a
+          className="flex w-[220px] items-center gap-3 rounded-md bg-white px-3 py-2.5 text-sm text-ink no-underline"
+          href={item.mediaUrl}
+          target="_blank"
+          rel="noreferrer"
+        >
+          <span className="min-w-0 flex-1 truncate">{item.mediaUrl.split("/").pop() || "文件"}</span>
+          <FileText size={30} className="shrink-0 text-[#4a90e2]" strokeWidth={1.4} />
+        </a>
+      ) : null}
     </span>
   );
 }

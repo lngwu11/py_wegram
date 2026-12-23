@@ -249,11 +249,13 @@ class ContactManager:
 
         # 仍是占位则保留原名（若有），但仍补头像等字段
         if is_placeholder_name(new_name, wxid):
-            new_name = current_name if current_name and not is_placeholder_name(current_name, wxid) else (new_name or current_name or f"微信_{wxid}")
+            fallback = f"企微_{wxid[: -len('@openim')]}" if wxid.endswith("@openim") else f"微信_{wxid}"
+            new_name = current_name if current_name and not is_placeholder_name(current_name, wxid) else (new_name or current_name or fallback)
 
         if existing is None:
+            fallback = f"企微_{wxid[: -len('@openim')]}" if wxid.endswith("@openim") else f"微信_{wxid}"
             contact = {
-                "name": new_name or f"微信_{wxid}",
+                "name": new_name or fallback,
                 "wxId": wxid,
                 "chatId": -9999999999,
                 "isGroup": is_group,

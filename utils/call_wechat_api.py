@@ -6,6 +6,7 @@ from api.wechat_api import wechat_api
 
 # 当前 wechat881 没有 IsAutoHeartBeatEnabled；用最新心跳日志判断开关是否仍在跑。
 _FAIL_MARKERS = ("心跳多次失败", "已停止连接", "用户可能退出", "关闭心跳")
+_STOP_MARKERS = ("心跳多次失败", "已停止连接", "用户可能退出")
 _OK_MARKERS = ("下次刷新时间", "发送心跳成功", "二次登录成功", "自动二次登录已开启")
 _KEEP_MARKERS = ("不暂停自动心跳", "发送心跳失败")
 _NEXT_TIME_RE = re.compile(r"下次刷新时间：(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
@@ -44,6 +45,12 @@ async def heart_beat_silent(wxid: str, timeout: int = 8) -> any:
     )
 
 
+def heartbeat_fail_stopped(last: str) -> bool:
+    """协议侧心跳多次失败并已停止连接。"""
+    text = str(last or "")
+    return any(marker in text for marker in _STOP_MARKERS)
+
+
 def _heartbeat_enabled_from_logs(logs) -> tuple:
     if not isinstance(logs, list) or not logs:
         return False, "无心跳日志"
@@ -78,10 +85,6 @@ async def is_auto_heartbeat_enabled(wxid: str, timeout: int = 5) -> any:
             "last": last,
         },
     }
-
-
-async def twice_login(wxid: str) -> any:
-    return await wechat_api("TWICE_LOGIN", query_params={"wxid": wxid})
 
 
 async def login_get_qr(device_id: str = "", device_name: str = "") -> any:

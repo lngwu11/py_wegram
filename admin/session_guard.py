@@ -1,4 +1,4 @@
-"""登录失效检测与自动恢复：查 AutoHeartBeatLog → 二次登录 → 推码企微 → 轮询扫码。"""
+"""登录失效检测：心跳失败停机后通知扫码；心跳未运行时提示手动开启。"""
 
 import asyncio
 import time
@@ -23,6 +23,7 @@ _last_trigger_ts = 0.0
 _task: Optional[asyncio.Task] = None
 # 曾经确认心跳开启过：之后 enabled 变 false 视为失败停机（排除从未登录 / 手动关心跳）
 _expect_heartbeat = False
+_idle_notified = False
 
 
 def _wxid() -> str:
@@ -31,17 +32,63 @@ def _wxid() -> str:
 
 def mark_expect_heartbeat(enabled: bool = True) -> None:
     """登录成功或手动开心跳后调用，启用「开关消失即掉线」检测。"""
-    global _expect_heartbeat
+    global _expect_heartbeat, _idle_notified
     _expect_heartbeat = bool(enabled)
+    if enabled:
+        _idle_notified = False
 
 
 def expect_heartbeat() -> bool:
     return bool(_expect_heartbeat)
 
 
+def _mark_online() -> None:
+    mark_expect_heartbeat(True)
+    try:
+        import wechat_syncer
+        wechat_syncer.login_status = "online"
+    except Exception:
+        pass
+
+
+def _mark_offline() -> None:
+    try:
+        import wechat_syncer
+        if wechat_syncer.login_status != "offline":
+            wechat_syncer.login_status = "offline"
+    except Exception:
+        pass
+
+
+async def _heartbeat_snapshot() -> Optional[dict]:
+    wxid = _wxid()
+    if not wxid:
+        return None
+    status = await call_wechat_api.is_auto_heartbeat_enabled(wxid, timeout=5)
+    if not isinstance(status, dict) or not status.get("Success"):
+        return None
+    data = status.get("Data") or {}
+    return {
+        "enabled": bool(data.get("enabled")),
+        "last": str(data.get("last") or ""),
+    }
+
+
 async def on_offline(source: str = "callback") -> None:
-    """由回调或定时检测触发恢复。"""
+    """由回调或定时检测触发。心跳仍在跑时忽略，确认停机后再恢复。"""
     global _last_trigger_ts
+    snapshot = await _heartbeat_snapshot()
+    if snapshot is None:
+        logger.debug(f"session_guard 无法确认心跳状态，忽略掉线触发 source={source}")
+        return
+    if snapshot.get("enabled"):
+        logger.debug(f"session_guard 心跳仍在运行，忽略掉线触发 source={source}")
+        return
+    last = snapshot.get("last") or ""
+    if not call_wechat_api.heartbeat_fail_stopped(last):
+        logger.debug(f"session_guard 心跳未运行且非失败停机，忽略扫码恢复 source={source} last={last}")
+        return
+
     now = time.time()
     if now - _last_trigger_ts < _COOLDOWN_SECONDS and _recovering:
         logger.debug(f"session_guard 忽略重复触发 source={source}")
@@ -54,7 +101,7 @@ async def on_offline(source: str = "callback") -> None:
 
 
 async def _recover(source: str) -> None:
-    global _recovering, _expect_heartbeat
+    global _recovering
     async with _lock:
         if _recovering:
             return
@@ -62,34 +109,16 @@ async def _recover(source: str) -> None:
 
     try:
         wxid = _wxid()
-        logger.warning(f"session_guard 开始恢复登录 source={source} wxid={wxid}")
-        send_text(f"微信登录可能已失效（{source}），正在尝试二次登录…")
+        logger.warning(f"session_guard 心跳已停止，开始扫码恢复 source={source} wxid={wxid}")
+        _mark_offline()
+        send_text("自动心跳已停止连接，登录已失效，请用手机微信扫码重新登录。")
 
-        if wxid:
-            state = await login_flow.relogin()
-            phase = (state or {}).get("phase")
-            if phase == "online":
-                msg = (state or {}).get("message") or "二次登录成功，已开启自动心跳"
-                logger.info(f"session_guard {msg}")
-                send_text(msg)
-                mark_expect_heartbeat(True)
-                try:
-                    import wechat_syncer
-                    wechat_syncer.login_status = "online"
-                except Exception:
-                    pass
-                return
-
-        # 无 device_id：允许首次登录，由 wechat881 生成设备 ID 并写回配置
         device_id = (config.cfg.service.device_id or "").strip()
         if not device_id:
             send_text(
-                "二次登录失败或尚未登录，且未配置固定设备 ID。"
+                "尚未配置固定设备 ID。"
                 "正在首次生成设备并获取登录二维码，扫码成功后会自动保存设备 ID。"
             )
-        else:
-            tip_extra = (login_flow.state.get("message") if wxid else "尚未登录") or "未知"
-            send_text(f"二次登录失败：{tip_extra}。正在获取登录二维码，请用手机微信扫码。")
 
         qr_state = await login_flow.start_qr(device_id)
         qr = (qr_state or {}).get("qrBase64") or ""
@@ -117,12 +146,7 @@ async def _recover(source: str) -> None:
                 tip = message or "扫码登录成功，已开启自动心跳"
                 logger.info(f"session_guard {tip}")
                 send_text(tip)
-                mark_expect_heartbeat(True)
-                try:
-                    import wechat_syncer
-                    wechat_syncer.login_status = "online"
-                except Exception:
-                    pass
+                _mark_online()
                 return
             if phase == "need_code":
                 official = (checked or {}).get("officialUrl") or ""
@@ -133,9 +157,13 @@ async def _recover(source: str) -> None:
                     send_text("扫码后需要安全验证，请查看下方验证二维码或打开管理页")
                 if verify_qr and verify_qr != qr:
                     send_image(verify_qr)
-                # 继续轮询，用户在微信内完成验证后 LoginCheckQR 会变为登录成功
                 continue
-            if phase in ("failed", "need_device"):
+            if phase == "heartbeat_failed":
+                tip = f"扫码登录已完成，但开启自动心跳失败：{message or '未知原因'}"
+                logger.error(f"session_guard {tip}")
+                send_text(tip)
+                return
+            if phase in ("failed", "need_device", "expired"):
                 tip = f"扫码流程异常：{message}"
                 logger.error(f"session_guard {tip}")
                 send_text(tip)
@@ -151,21 +179,34 @@ async def _recover(source: str) -> None:
         _recovering = False
 
 
+async def _notify_idle_heartbeat(last: str) -> None:
+    global _idle_notified
+    if _idle_notified:
+        return
+    _idle_notified = True
+    tip = "自动心跳当前未运行。若登录仍然有效，请在管理页手动开启自动心跳。"
+    if last:
+        tip = f"{tip}\n最近日志：{last}"
+    logger.warning(f"session_guard {tip}")
+    send_text(tip)
+
+
 async def _watch_heartbeat_enabled() -> None:
     """定时根据 AutoHeartBeatLog 判断自动心跳是否仍开启。"""
-    global _expect_heartbeat
+    global _expect_heartbeat, _idle_notified
     while True:
         try:
             await asyncio.sleep(_CHECK_INTERVAL)
             wxid = _wxid()
             if not wxid or _recovering:
                 continue
-            status = await call_wechat_api.is_auto_heartbeat_enabled(wxid, timeout=5)
-            if not isinstance(status, dict) or not status.get("Success"):
+            snapshot = await _heartbeat_snapshot()
+            if snapshot is None:
                 continue
-            data = status.get("Data") or {}
-            enabled = bool(data.get("enabled"))
+            enabled = bool(snapshot.get("enabled"))
+            last = snapshot.get("last") or ""
             if enabled:
+                _idle_notified = False
                 if not _expect_heartbeat:
                     mark_expect_heartbeat(True)
                     logger.info("session_guard 检测到自动心跳已开启，开始监视停机")
@@ -176,17 +217,15 @@ async def _watch_heartbeat_enabled() -> None:
                 except Exception:
                     pass
                 continue
-            # enabled=false：仅在此前期望心跳开启时判定为失败停机
+            if call_wechat_api.heartbeat_fail_stopped(last):
+                logger.warning("session_guard 检测到自动心跳已停止连接，触发扫码恢复")
+                _mark_offline()
+                await on_offline("auto_heartbeat_disabled")
+                continue
             if not _expect_heartbeat:
                 continue
-            logger.warning("session_guard 检测到自动心跳已停止，触发恢复")
-            try:
-                import wechat_syncer
-                if wechat_syncer.login_status != "offline":
-                    wechat_syncer.login_status = "offline"
-            except Exception:
-                pass
-            await on_offline("auto_heartbeat_disabled")
+            logger.warning("session_guard 检测到自动心跳未运行，提示手动开启")
+            await _notify_idle_heartbeat(last)
         except asyncio.CancelledError:
             raise
         except Exception as e:

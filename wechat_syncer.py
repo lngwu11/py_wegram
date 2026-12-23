@@ -59,9 +59,8 @@ async def login_check(callback_data):
     current_message = callback_data.get('Message') or ""
 
     if current_message == "用户可能退出" or "用户可能退出" in current_message:
-        if login_status != "offline":
-            login_status = "offline"
-            await session_guard.on_offline("callback")
+        # 心跳失败重试期间也可能出现该提示；是否扫码由 session_guard 按停机日志确认
+        await session_guard.on_offline("callback")
         return {"success": True, "message": "用户可能退出"}
 
     else:
