@@ -103,11 +103,11 @@ def resolve_env_file(explicit: str = "") -> str:
 ROOT = app_dir()
 CONFIG_PATH = resolve_env_file()
 ENV_PATH = CONFIG_PATH
-# 未指定 DATA_DIR 时保持旧布局：库在 data/，日志和媒体在项目根。
-# 指定 DATA_DIR 后，数据库、日志、媒体、头像都写到该目录。
-DATA_DIR = os.path.join(ROOT, "data")
-RUNTIME_ROOT = ROOT
-INSTANCE_DIR = ""
+# 账号数据按微信号保存在 accounts/<wxid>/。
+# 启动时会把旧布局迁到该目录。进程日志仍写在项目 logs/。
+_DATA_DIR = os.path.join(ROOT, "data")
+_RUNTIME_ROOT = ROOT
+_INSTANCE_DIR = ""
 WEB_DIR = resource_dir("web")
 WEB_LEGACY_DIR = resource_dir("web_legacy")
 
@@ -119,6 +119,8 @@ _ENV_ORDER = [
     "WXID",
     "BASE_URL",
     "DEVICE_ID",
+    "WXIDS",
+    "PENDING_ACCOUNTS",
     "MAX_VIDEO_BYTES",
     "CCY_ENABLE",
     "CCY_SAVEIMG_WXIDS",
@@ -134,6 +136,9 @@ _ENV_ORDER = [
 
 def _split_csv(value: str) -> List[str]:
     return [part.strip() for part in (value or "").split(",") if part.strip()]
+
+
+split_csv = _split_csv
 
 
 def _parse_bool(value: str, fallback: bool) -> bool:
@@ -184,6 +189,9 @@ def _env_get(key: str, file_values: Dict[str, str], fallback: str = "") -> str:
     if file_val:
         return file_val
     return fallback
+
+
+env_get = _env_get
 
 
 def _config_from_values(file_values: Dict[str, str]) -> Config:
@@ -238,35 +246,100 @@ def _abs_path(path: str) -> str:
     return os.path.abspath(os.path.join(ROOT, text))
 
 
+abs_path = _abs_path
+
+
 def bind_runtime_dirs(file_values: Optional[Dict[str, str]] = None) -> None:
-    """按当前 .env 绑定运行目录。须在导入数据库/媒体模块之前调用。"""
-    global DATA_DIR, RUNTIME_ROOT, INSTANCE_DIR
-    values = file_values if file_values is not None else parse_env_file(CONFIG_PATH)
-    raw = _env_get("DATA_DIR", values, "")
-    if raw:
-        INSTANCE_DIR = _abs_path(raw)
-        os.makedirs(INSTANCE_DIR, exist_ok=True)
-        DATA_DIR = INSTANCE_DIR
-        RUNTIME_ROOT = INSTANCE_DIR
-        return
-    INSTANCE_DIR = ""
-    DATA_DIR = os.path.join(ROOT, "data")
-    RUNTIME_ROOT = ROOT
+    """进程默认目录。账号自己的目录由账号模块按微信号解析。"""
+    global _DATA_DIR, _RUNTIME_ROOT, _INSTANCE_DIR
+    _INSTANCE_DIR = ""
+    _DATA_DIR = os.path.join(ROOT, "data")
+    _RUNTIME_ROOT = ROOT
+
+
+def _current_account():
+    try:
+        from admin.accounts import current_optional
+        return current_optional()
+    except Exception:
+        return None
+
+
+def current_data_dir() -> str:
+    acc = _current_account()
+    return acc.data_dir if acc is not None else _DATA_DIR
+
+
+def current_runtime_root() -> str:
+    acc = _current_account()
+    return acc.runtime_root if acc is not None else _RUNTIME_ROOT
+
+
+def current_instance_dir() -> str:
+    acc = _current_account()
+    if acc is not None:
+        return acc.instance_dir
+    return _INSTANCE_DIR
+
+
+def current_wxid() -> str:
+    acc = _current_account()
+    if acc is not None:
+        return acc.wxid or ""
+    return (_raw_cfg.service.wxid if _raw_cfg is not None else "") or ""
+
+
+def current_baseurl() -> str:
+    acc = _current_account()
+    if acc is not None:
+        return acc.baseurl or ""
+    return (_raw_cfg.service.baseurl if _raw_cfg is not None else "") or ""
+
+
+def current_device_id() -> str:
+    acc = _current_account()
+    if acc is not None:
+        return acc.device_id or ""
+    return (_raw_cfg.service.device_id if _raw_cfg is not None else "") or ""
+
+
+def current_ntfy_url() -> str:
+    acc = _current_account()
+    if acc is not None:
+        return acc.ntfy_url or ""
+    return (_raw_cfg.ntfy_url if _raw_cfg is not None else "") or ""
 
 
 def runtime_path(*parts: str) -> str:
-    return os.path.join(RUNTIME_ROOT, *parts)
+    return os.path.join(current_runtime_root(), *parts)
 
 
 def media_relpath(path: str) -> str:
-    return os.path.relpath(path, RUNTIME_ROOT).replace("\\", "/")
+    return os.path.relpath(path, current_runtime_root()).replace("\\", "/")
 
 
 def resolve_media_path(rel: str) -> str:
     text = (rel or "").replace("\\", "/").lstrip("/")
     if not text:
         return ""
-    return os.path.join(RUNTIME_ROOT, text.replace("/", os.sep))
+    return os.path.join(current_runtime_root(), text.replace("/", os.sep))
+
+
+def account_url(url: str) -> str:
+    """多账号时给本机媒体地址带上账号，避免浏览器缓存串号。"""
+    if not url:
+        return url
+    try:
+        from admin.accounts import current_id, multi
+        if not multi():
+            return url
+        account_id = current_id()
+    except Exception:
+        return url
+    if not account_id or "account=" in url:
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}account={account_id}"
 
 
 def resolve_logfile(logfile: Optional[str] = None) -> str:
@@ -274,15 +347,20 @@ def resolve_logfile(logfile: Optional[str] = None) -> str:
     text = text.strip() or "./logs/wegram.log"
     if os.path.isabs(text):
         return os.path.abspath(text)
-    base = INSTANCE_DIR or ROOT
+    base = ROOT
     if text.startswith("./") or text.startswith(".\\"):
         text = text[2:]
     return os.path.abspath(os.path.join(base, text))
 
 
 def log_dir() -> str:
+    acc = _current_account()
+    if acc is not None:
+        path = os.path.join(acc.runtime_root, "logs")
+        os.makedirs(path, exist_ok=True)
+        return path
     path = os.path.dirname(resolve_logfile())
-    return path or runtime_path("logs")
+    return path or os.path.join(ROOT, "logs")
 
 
 def _raw_from_config(current: Config) -> dict:
@@ -321,11 +399,8 @@ def _env_map_from_raw(raw: dict) -> Dict[str, str]:
     return {
         "LOG_FILE": str(raw.get("logfile") or "./logs/wegram.log"),
         "LOG_LEVEL": str(raw.get("loglevel") or "info"),
-        "NTFY_URL": str(raw.get("ntfy_url") or ""),
         "HTTP_PORT": str(service.get("port") or 8089),
-        "WXID": str(service.get("wxid") or ""),
         "BASE_URL": str(service.get("baseurl") or "http://127.0.0.1:8062/api"),
-        "DEVICE_ID": str(service.get("device_id") or ""),
         "MAX_VIDEO_BYTES": str(media.get("max_video_bytes") or 20 * 1024 * 1024),
         "CCY_ENABLE": "true" if ccy.get("enable") else "false",
         "CCY_SAVEIMG_WXIDS": ",".join(ccy.get("saveimg_wxids") or []),
@@ -369,24 +444,32 @@ def _write_env_file(path: str, values: Dict[str, str]) -> None:
 def save_raw_config(raw: dict) -> Config:
     """校验后写回当前 .env，并刷新内存配置。"""
     values = _env_map_from_raw(raw)
-    checked = _config_from_values(values)
+    file_values = parse_env_file(CONFIG_PATH)
+    checked = _config_from_values({**file_values, **values})
     _write_env_file(CONFIG_PATH, values)
     reload_config()
     return checked
 
 
+def update_env_keys(updates: Dict[str, str]) -> None:
+    """只改指定配置项，其它行保持原样。"""
+    cleaned = {str(key): "" if value is None else str(value) for key, value in (updates or {}).items()}
+    if not cleaned:
+        return
+    _write_env_file(CONFIG_PATH, cleaned)
+    reload_config()
+
+
 def set_env_file(path: str) -> None:
     """运行时切换 .env 路径（启动早期调用）。"""
-    global CONFIG_PATH, ENV_PATH, cfg, PORT, WXID, BASE_URL, watcher
+    global CONFIG_PATH, ENV_PATH, _raw_cfg, PORT, watcher
     CONFIG_PATH = resolve_env_file(path)
     ENV_PATH = CONFIG_PATH
     values = parse_env_file(CONFIG_PATH)
-    cfg = _config_from_values(values)
+    _raw_cfg = _config_from_values(values)
     bind_runtime_dirs(values)
-    PORT = cfg.service.port
-    WXID = cfg.service.wxid
-    BASE_URL = cfg.service.baseurl
-    init_logger(cfg.logfile, cfg.loglevel.upper(), cfg.ntfy_url)
+    PORT = _raw_cfg.service.port
+    init_logger(_raw_cfg.logfile, _raw_cfg.loglevel.upper(), _raw_cfg.ntfy_url)
     if watcher is not None:
         watcher.stop()
     watcher = ConfigWatcher(CONFIG_PATH, reload_callback=reload_config)
@@ -394,11 +477,11 @@ def set_env_file(path: str) -> None:
     logger.info(f"Using env file: {CONFIG_PATH}")
     logger.info(
         "Config: port={} wxid={} baseurl={} device_id_set={} data_dir={}",
-        cfg.service.port,
-        cfg.service.wxid,
-        cfg.service.baseurl,
-        bool(cfg.service.device_id),
-        DATA_DIR,
+        _raw_cfg.service.port,
+        _raw_cfg.service.wxid,
+        _raw_cfg.service.baseurl,
+        bool(_raw_cfg.service.device_id),
+        _DATA_DIR,
     )
 
 
@@ -406,22 +489,104 @@ def set_env_file(path: str) -> None:
 set_config_path = set_env_file
 
 
-cfg = load_config(CONFIG_PATH)
+class _ServiceView:
+    @property
+    def port(self) -> int:
+        return _raw_cfg.service.port
+
+    @property
+    def wxid(self) -> str:
+        return current_wxid()
+
+    @property
+    def baseurl(self) -> str:
+        return current_baseurl()
+
+    @property
+    def device_id(self) -> str:
+        return current_device_id()
+
+    def model_dump(self) -> dict:
+        data = _raw_cfg.service.model_dump()
+        data["wxid"] = self.wxid
+        data["baseurl"] = self.baseurl
+        data["device_id"] = self.device_id
+        return data
+
+
+class _ConfigView:
+    @property
+    def logfile(self) -> str:
+        return _raw_cfg.logfile
+
+    @property
+    def loglevel(self) -> str:
+        return _raw_cfg.loglevel
+
+    @property
+    def ntfy_url(self) -> str:
+        return current_ntfy_url()
+
+    @property
+    def service(self) -> _ServiceView:
+        return _ServiceView()
+
+    @property
+    def ccy(self):
+        return _raw_cfg.ccy
+
+    @property
+    def qhb(self):
+        return _raw_cfg.qhb
+
+    @property
+    def admin(self):
+        return _raw_cfg.admin
+
+    @property
+    def media(self):
+        return _raw_cfg.media
+
+    def model_dump(self) -> dict:
+        data = _raw_cfg.model_dump()
+        data["service"] = self.service.model_dump()
+        return data
+
+
+_raw_cfg = load_config(CONFIG_PATH)
+cfg = _ConfigView()
 bind_runtime_dirs()
 
 
 def reload_config():
-    global cfg, PORT, WXID, BASE_URL
-    cfg = load_config(CONFIG_PATH)
-    PORT = cfg.service.port
-    WXID = cfg.service.wxid
-    BASE_URL = cfg.service.baseurl
+    global _raw_cfg, PORT
+    _raw_cfg = load_config(CONFIG_PATH)
+    PORT = _raw_cfg.service.port
+    try:
+        from admin.accounts import reload_specs
+        reload_specs()
+    except Exception:
+        pass
     logger.info(
         "Reload config: port={} wxid={} baseurl={}",
-        cfg.service.port,
-        cfg.service.wxid,
-        cfg.service.baseurl,
+        _raw_cfg.service.port,
+        _raw_cfg.service.wxid,
+        _raw_cfg.service.baseurl,
     )
+
+
+def __getattr__(name: str):
+    if name == "DATA_DIR":
+        return current_data_dir()
+    if name == "RUNTIME_ROOT":
+        return current_runtime_root()
+    if name == "INSTANCE_DIR":
+        return current_instance_dir()
+    if name == "WXID":
+        return current_wxid()
+    if name == "BASE_URL":
+        return current_baseurl()
+    raise AttributeError(f"module 'config' has no attribute {name}")
 
 
 class ConfigWatcher:
@@ -478,7 +643,8 @@ class Notifier:
 
     def write(self, message):
         level = message.record["level"].name
-        if not self.url or level != "NOTIFY":
+        url = (current_ntfy_url() or self.url or "").strip()
+        if not url or level != "NOTIFY":
             return
 
         time_str = message.record["time"].strftime("%Y-%m-%d %H:%M:%S")
@@ -486,17 +652,56 @@ class Notifier:
         content = f"{time_str} | {level}\n{msg}"
 
         try:
-            if "qyapi.weixin.qq.com" in self.url:
+            if "qyapi.weixin.qq.com" in url:
                 requests.post(
-                    self.url,
+                    url,
                     json={"msgtype": "text", "text": {"content": content}},
                     timeout=10,
                 )
             else:
-                requests.post(self.url, data=content.encode(encoding="utf-8"), timeout=10)
+                requests.post(url, data=content.encode(encoding="utf-8"), timeout=10)
         except RequestException as e:
             err = e if e.response is None else e.response.content.decode()
             logger.error(f"Failed to post log to: {self.url}, err: {err}")
+
+
+def _patch_account(record):
+    account_id = ""
+    account_root = ""
+    try:
+        from admin.accounts import current_optional
+        acc = current_optional()
+        if acc is not None:
+            account_id = acc.wxid or acc.id
+            account_root = acc.runtime_root
+    except Exception:
+        pass
+    record["extra"].setdefault("account", "")
+    record["extra"].setdefault("account_root", "")
+    record["extra"]["account"] = account_id
+    record["extra"]["account_root"] = account_root
+
+
+class _AccountLogSink:
+    def __init__(self, level: str):
+        self.level = level
+        self._files = {}
+
+    def write(self, message):
+        record = message.record
+        root = record["extra"].get("account_root") or ""
+        if not root:
+            return
+        day = record["time"].strftime("%Y-%m-%d")
+        path = os.path.join(root, "logs", f"wegram.{day}.log")
+        key = path
+        fh = self._files.get(key)
+        if fh is None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fh = open(path, "a", encoding="utf-8")
+            self._files[key] = fh
+        fh.write(str(message))
+        fh.flush()
 
 
 def init_logger(logfile=None, level=None, ntfy_url=None):
@@ -510,8 +715,15 @@ def init_logger(logfile=None, level=None, ntfy_url=None):
     log_file_path = f"{path}/{name}.{{time:YYYY-MM-DD}}{suffix}" if path else f"{name}.{{time:YYYY-MM-DD}}{suffix}"
 
     logger.remove()
-    logger.add(sys.stdout, level=level, enqueue=True)
+    logger.configure(patcher=_patch_account)
+    logger.add(
+        sys.stdout,
+        level=level,
+        enqueue=True,
+        format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | {extra[account]} | <level>{message}</level>",
+    )
     logger.add(log_file_path, level=level, enqueue=True, rotation="00:00", retention="30 days", encoding="utf8")
+    logger.add(_AccountLogSink(level), level=level, enqueue=True)
     logger.add(Notifier(ntfy_url), enqueue=True)
 
 
@@ -519,18 +731,16 @@ init_logger()
 logger.info(f"Using env file: {CONFIG_PATH}")
 logger.info(
     "Config: port={} wxid={} baseurl={} device_id_set={} data_dir={}",
-    cfg.service.port,
-    cfg.service.wxid,
-    cfg.service.baseurl,
-    bool(cfg.service.device_id),
-    DATA_DIR,
+    _raw_cfg.service.port,
+    _raw_cfg.service.wxid,
+    _raw_cfg.service.baseurl,
+    bool(_raw_cfg.service.device_id),
+    _DATA_DIR,
 )
 
 watcher = ConfigWatcher(CONFIG_PATH, reload_callback=reload_config)
 watcher.start()
 
-PORT = cfg.service.port
-WXID = cfg.service.wxid
-BASE_URL = cfg.service.baseurl
+PORT = _raw_cfg.service.port
 
 LOCALE = Locale("zh")

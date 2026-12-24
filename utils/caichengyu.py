@@ -103,43 +103,47 @@ def _ccy() -> dict:
     }
 
 
+def _account():
+    from admin.accounts import current
+    return current()
+
+
 def handle_text(content: str):
-    global save_file
+    acc = _account()
     ccy = _ccy()
-    if not save_file or not in_time_range(ccy["text_time_range"][0], ccy["text_time_range"][1]):
+    if not acc.ccy_save_file or not in_time_range(ccy["text_time_range"][0], ccy["text_time_range"][1]):
         return
 
     answer = get_answer(content)
     logger.debug(f"过滤答案：{answer}")
     if answer:
-        parent_path = os.path.dirname(save_file)
+        parent_path = os.path.dirname(acc.ccy_save_file)
         save_path = os.path.join(parent_path, answer + ".png")
         if os.path.exists(save_path):
             save_path = os.path.join(parent_path, answer + str(random.randint(1, 100)) + ".png")
 
         logger.debug(f"重命名文件：{save_path}")
-        os.rename(save_file, save_path)
-        save_file = None
-        image_md5s[get_file_md5(save_path)] = answer
-        logger.debug(f"成语总数：{len(image_md5s)}")
+        os.rename(acc.ccy_save_file, save_path)
+        acc.ccy_save_file = ""
+        acc.ccy_md5s[get_file_md5(save_path)] = answer
+        logger.debug(f"成语总数：{len(acc.ccy_md5s)}")
 
 
 async def handle_image(msg_id, from_wxid, content):
-    global save_file
-
+    acc = _account()
     ccy = _ccy()
     if not in_time_range(ccy["img_time_range"][0], ccy["img_time_range"][1]):
         return
 
     msg_img_md5 = content['msg']['img']['md5']
     logger.debug(f"获取到md5值：{msg_img_md5}")
-    if msg_img_md5 in image_md5s:
-        value = image_md5s[msg_img_md5]
+    if msg_img_md5 in acc.ccy_md5s:
+        value = acc.ccy_md5s[msg_img_md5]
         logger.debug(f"获取到值：{value}")
 
         if not value:
             # 删除key
-            del image_md5s[msg_img_md5]
+            del acc.ccy_md5s[msg_img_md5]
             return
 
         # Monday is 0 and Friday is 4
@@ -156,19 +160,16 @@ async def handle_image(msg_id, from_wxid, content):
         logger.info(f"下载图片开始")
         success, file, _ = await wechat_download.get_image(msg_id, from_wxid, content)
         logger.info(f"下载图片结束：{success} 路径：{file}")
-        save_file = file
-
-
-image_md5s = {}
+        acc.ccy_save_file = file or ""
 
 
 def init(images_path: str):
     if not enabled("ccy"):
         return
 
-    global image_md5s
-    image_md5s = collect_image_md5s(images_path)
-    logger.debug(f"成语总数：{len(image_md5s)}")
+    acc = _account()
+    acc.ccy_md5s = collect_image_md5s(images_path)
+    logger.debug(f"成语总数：{len(acc.ccy_md5s)}")
 
 
 if __name__ == '__main__':
@@ -180,7 +181,4 @@ if __name__ == '__main__':
     print(get_answer(aaa))
     print(get_answer(aaa) is None)
 
-    if save_file:
-        print(1)
-    else:
-        print(0)
+    print(0)

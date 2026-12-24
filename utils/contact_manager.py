@@ -37,6 +37,8 @@ class ContactManager:
         self.chatid_to_wxid = {}
         self.contact_file_path = config.runtime_path("contact.json")
         self._loaded = False
+        self._last_placeholder_refresh: Dict[str, float] = {}
+        self._last_self_profile_refresh = 0.0
 
         # 初始加载联系人（同步方式，用于初始化）
         self._load_contacts_sync()
@@ -225,10 +227,10 @@ class ContactManager:
             return existing
 
         now = time.time()
-        last = _last_placeholder_refresh.get(wxid, 0)
+        last = self._last_placeholder_refresh.get(wxid, 0)
         if not force and now - last < _PLACEHOLDER_REFRESH_COOLDOWN:
             return existing
-        _last_placeholder_refresh[wxid] = now
+        self._last_placeholder_refresh[wxid] = now
 
         try:
             user_info = await wechat_contacts.get_user_info(wxid, chatroom=chatroom or "")
@@ -322,7 +324,6 @@ class ContactManager:
 
     async def ensure_self_profile(self, force: bool = False) -> Optional[Dict]:
         """登录号不在好友列表里，用 GetContractProfile 补本人昵称/头像。"""
-        global _last_self_profile_refresh
         wxid = (config.WXID or config.cfg.service.wxid or "").strip()
         if not wxid:
             return None
@@ -334,9 +335,9 @@ class ContactManager:
         now = time.time()
         if existing and has_avatar and not force:
             return existing
-        if not force and now - _last_self_profile_refresh < _PLACEHOLDER_REFRESH_COOLDOWN and existing:
+        if not force and now - self._last_self_profile_refresh < _PLACEHOLDER_REFRESH_COOLDOWN and existing:
             return existing
-        _last_self_profile_refresh = now
+        self._last_self_profile_refresh = now
 
         try:
             # GetContractProfile 只读 query wxid，JSON body 不会被控制器解析
@@ -515,4 +516,10 @@ class ContactManager:
         return await self.sync_from_wechat()
 
 
-contact_manager = ContactManager()
+class _ContactProxy:
+    def __getattr__(self, name):
+        from admin.accounts import current
+        return getattr(current().contacts, name)
+
+
+contact_manager = _ContactProxy()

@@ -16,18 +16,24 @@ _MESSAGE_KEEP_YEARS = 5
 
 
 def run_startup_maintenance() -> None:
-    try:
-        moved = migrate_flat_media()
-        filled = backfill_empty_message_text()
-        refreshed = refresh_placeholder_message_text()
-        noise = purge_noise_messages()
-        purged = purge_old_messages(_MESSAGE_KEEP_YEARS)
-        logger.info(
-            f"启动维护完成: 媒体归类 {moved}, 回填摘要 {filled}, "
-            f"刷新提示 {refreshed}, 清理噪音 {noise}, 清理超龄消息 {purged}"
-        )
-    except Exception as e:
-        logger.error(f"启动维护失败: {e}")
+    from admin import accounts
+
+    for acc in accounts.all_accounts():
+        token = accounts.bind(acc.id)
+        try:
+            moved = migrate_flat_media()
+            filled = backfill_empty_message_text()
+            refreshed = refresh_placeholder_message_text()
+            noise = purge_noise_messages()
+            purged = purge_old_messages(_MESSAGE_KEEP_YEARS)
+            logger.info(
+                f"启动维护完成 account={acc.id}: 媒体归类 {moved}, 回填摘要 {filled}, "
+                f"刷新提示 {refreshed}, 清理噪音 {noise}, 清理超龄消息 {purged}"
+            )
+        except Exception as e:
+            logger.error(f"启动维护失败 account={acc.id}: {e}")
+        finally:
+            accounts.reset(token)
 
 
 _TITLE_CDATA = re.compile(r"<title>\s*<!\[CDATA\[(.*?)\]\]>\s*</title>", re.S | re.I)

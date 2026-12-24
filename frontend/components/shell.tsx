@@ -16,7 +16,7 @@ import {
   User,
   type LucideIcon,
 } from "lucide-react";
-import { api, logout } from "@/lib/api";
+import { api, currentAccount, logout, setCurrentAccount } from "@/lib/api";
 import { markRouteChange } from "@/lib/nav";
 import type { StatusPayload } from "@/lib/types";
 import { Avatar } from "@/components/avatar";
@@ -59,6 +59,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     markRouteChange();
   }, [path]);
+
+  useEffect(() => {
+    const saved = currentAccount();
+    if (saved) setCurrentAccount(saved);
+  }, []);
 
   useEffect(() => {
     const hash = (location.hash || "").replace(/^#/, "").split("?")[0];
@@ -104,6 +109,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
     enabled: authed,
     refetchInterval: 60000,
   });
+
+  useEffect(() => {
+    const next = status.data?.account || "";
+    if (next && next !== currentAccount()) setCurrentAccount(next);
+  }, [status.data?.account]);
 
   useEffect(() => {
     if (!loginPage && session.data && !session.data.authenticated) {

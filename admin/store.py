@@ -17,6 +17,10 @@ class MessageStore:
         self._conversations_ready = False
         self._init()
 
+    def close(self) -> None:
+        with self.lock:
+            self.conn.close()
+
     def _init(self):
         with self.lock:
             self.conn.execute(
@@ -590,7 +594,7 @@ class MessageStore:
     def _public_row(row: sqlite3.Row) -> dict:
         item = dict(row)
         media = item.get("media_path") or ""
-        item["mediaUrl"] = ("/admin/media/" + media.replace("\\", "/")) if media else ""
+        item["mediaUrl"] = config.account_url("/admin/media/" + media.replace("\\", "/")) if media else ""
         try:
             from admin.message_rich import build_rich
             rich = build_rich(
@@ -607,7 +611,7 @@ class MessageStore:
                 # 自定义表情走本机地址：打开会话时再下载，过期的由前端退回文字
                 if rich.get("kind") == "emoji" and str(item.get("msg_type") or "") in ("47", "8"):
                     local = item.get("mediaUrl") or ""
-                    rich["url"] = local or ("/admin/media/sticker/" + str(item.get("msg_id") or ""))
+                    rich["url"] = local or config.account_url("/admin/media/sticker/" + str(item.get("msg_id") or ""))
                     if local:
                         rich["mediaUrl"] = local
                 item["rich"] = rich
@@ -791,4 +795,10 @@ class MessageStore:
             return cur.rowcount > 0
 
 
-message_store = MessageStore(os.path.join(config.DATA_DIR, "wegram.db"))
+class _StoreProxy:
+    def __getattr__(self, name):
+        from admin.accounts import current
+        return getattr(current().store, name)
+
+
+message_store = _StoreProxy()

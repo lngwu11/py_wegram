@@ -17,7 +17,25 @@ export type GuardState = {
   lastTrigger?: number;
 };
 
+export type AccountItem = {
+  id: string;
+  wxid: string;
+  baseurl: string;
+  deviceId: string;
+  ntfyUrl?: string;
+  login: string | null;
+  pending?: boolean;
+};
+
+export type AccountsPayload = {
+  current: string;
+  multi: boolean;
+  items: AccountItem[];
+};
+
 export type StatusPayload = {
+  account?: string;
+  accounts?: AccountItem[];
   wxid: string;
   avatar?: string;
   baseurl: string;

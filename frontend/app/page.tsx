@@ -171,8 +171,8 @@ export default function OverviewPage() {
               <StatusPill text={loginInfo.text} cls={loginInfo.cls} />
             </div>
             <dl className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-3">
-              <Row label="账号">
-                <span className="select-all font-medium">{data?.wxid || "—"}</span>
+              <Row label="微信号">
+                <span className="select-all font-medium">{data?.wxid || "待扫码登录"}</span>
               </Row>
               <Row label="协议服务">
                 <span className="block truncate text-muted">{data?.baseurl || "—"}</span>

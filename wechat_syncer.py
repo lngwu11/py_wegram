@@ -12,8 +12,8 @@ import config
 from wechat_handler import process_callback_message
 
 
-def callback_path() -> str:
-    wxid = (config.WXID or "").strip()
+def callback_path(wxid: str = "") -> str:
+    wxid = (wxid or config.WXID or "").strip()
     return f"/msg/SyncMessage/{wxid}" if wxid else "/msg/SyncMessage/"
 
 
@@ -25,7 +25,7 @@ class MessageDeduplicator:
         self._lock = asyncio.Lock()
         self.last_cleanup = time.time()
 
-    async def is_duplicate(self, msg_id: int) -> bool:
+    async def is_duplicate(self, msg_id) -> bool:
         """检查消息是否重复"""
         async with self._lock:
             # 每小时清理一次过期记录
@@ -52,13 +52,15 @@ class MessageDeduplicator:
 # 全局去重器
 deduplicator = MessageDeduplicator()
 
-# 登陆检测
-login_status = None
+
+def _login_status():
+    from admin.accounts import current
+    return current().login_status
 
 
 async def login_check(callback_data):
     """异步登录检测"""
-    global login_status
+    from admin.accounts import current
 
     current_message = callback_data.get('Message') or ""
 
@@ -68,9 +70,9 @@ async def login_check(callback_data):
         return {"success": True, "message": "用户可能退出"}
 
     else:
-        if login_status == "offline":
+        if _login_status() == "offline":
             pass
-        login_status = "online"
+        current().login_status = "online"
         return {"success": True, "message": "正常状态"}
 
 
@@ -99,8 +101,9 @@ async def process_callback_data(callback_data: Dict[str, Any]) -> Dict[str, Any]
             if not msg_id:
                 continue
 
-            # 检查重复
-            if await deduplicator.is_duplicate(msg_id):
+            # 检查重复。不同账号的 MsgId 可能相同，去重键带上账号。
+            from admin.accounts import current_id
+            if await deduplicator.is_duplicate(f"{current_id()}:{msg_id}"):
                 duplicate_count += 1
                 logger.warning(f"⚠️ 跳过重复消息: {msg_id}")
                 continue
@@ -156,11 +159,37 @@ async def handle_message(request):
                 msg_count,
             )
 
+        from admin import accounts
+        path_wxid = ""
+        try:
+            path_wxid = request.match_info.get("wxid") or ""
+        except Exception:
+            path_wxid = ""
+        account_id = accounts.resolve_callback(path_wxid, callback_data if isinstance(callback_data, dict) else None)
+        if not account_id:
+            logger.warning("回调无法匹配账号 path_wxid={}", path_wxid)
+            return web.json_response({"success": True, "message": "未匹配账号，已忽略"})
+        wanted = (path_wxid or "").strip()
+        if not wanted and isinstance(callback_data, dict):
+            wanted = str(callback_data.get("Wxid") or callback_data.get("wxid") or "").strip()
+        acc = accounts.get(account_id)
+        if acc is not None and not acc.wxid and wanted:
+            token = accounts.bind(account_id)
+            try:
+                accounts.persist_wxid(wanted)
+                account_id = accounts.current_id()
+            finally:
+                accounts.reset(token)
+
         # 立即响应，避免重试
         response = web.json_response({"success": True, "message": "已接收"})
 
-        # 异步处理消息（不等待结果）
-        asyncio.create_task(async_process_message(callback_data))
+        token = accounts.bind(account_id)
+        try:
+            # 异步处理消息（不等待结果）。任务会复制当前账号上下文。
+            asyncio.create_task(async_process_message(callback_data))
+        finally:
+            accounts.reset(token)
 
         return response
 
@@ -244,7 +273,9 @@ async def run_server():
 
         session_guard.start()
 
-        logger.info(f"✅ 微信消息服务启动, 端口: {config.PORT}, 路径: {callback_path()}")
+        from admin import accounts
+        paths = [callback_path(item.wxid) for item in accounts.all_accounts()]
+        logger.info(f"✅ 微信消息服务启动, 端口: {config.PORT}, 路径: {', '.join(paths)}")
         logger.info(f"✅ 管理页面: http://127.0.0.1:{config.PORT}/")
         logger.info(f"✅ 协议服务: {config.BASE_URL}")
 

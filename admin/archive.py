@@ -203,7 +203,7 @@ async def _download_media(msg_id: str, kind: str, from_wxid: str, content: dict,
         await hub.publish({
             "event": "media",
             "msgId": msg_id,
-            "mediaUrl": "/admin/media/" + rel,
+            "mediaUrl": config.account_url("/admin/media/" + rel),
         })
     except Exception as e:
         logger.error(f"归档媒体失败 msg_id={msg_id}: {e}")

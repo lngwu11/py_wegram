@@ -4,7 +4,10 @@ from typing import Optional
 import config
 from admin.db import connection, lock
 
-_cache = {}
+
+def _cache() -> dict:
+    from admin.accounts import current
+    return current().plugins
 
 
 def _seed_from_config() -> None:
@@ -25,14 +28,15 @@ def _seed_from_config() -> None:
 
 
 def load() -> None:
-    global _cache
+    cache = _cache()
     with lock():
         rows = connection().execute("SELECT id, name, enabled, config_json FROM plugins").fetchall()
     if not rows:
         _seed_from_config()
         with lock():
             rows = connection().execute("SELECT id, name, enabled, config_json FROM plugins").fetchall()
-    _cache = {
+    cache.clear()
+    cache.update({
         row["id"]: {
             "id": row["id"],
             "name": row["name"],
@@ -40,33 +44,41 @@ def load() -> None:
             "config": json.loads(row["config_json"] or "{}"),
         }
         for row in rows
-    }
+    })
 
 
 def list_plugins() -> list:
-    if not _cache:
+    cache = _cache()
+    if not cache:
         load()
-    return list(_cache.values())
+        cache = _cache()
+    return list(cache.values())
 
 
 def enabled(plugin_id: str) -> bool:
-    if not _cache:
+    cache = _cache()
+    if not cache:
         load()
-    item = _cache.get(plugin_id)
+        cache = _cache()
+    item = cache.get(plugin_id)
     return bool(item and item["enabled"])
 
 
 def get_config(plugin_id: str) -> dict:
-    if not _cache:
+    cache = _cache()
+    if not cache:
         load()
-    item = _cache.get(plugin_id) or {}
+        cache = _cache()
+    item = cache.get(plugin_id) or {}
     return dict(item.get("config") or {})
 
 
 def update(plugin_id: str, enabled_flag: Optional[bool] = None, plugin_config: Optional[dict] = None) -> Optional[dict]:
-    if not _cache:
+    cache = _cache()
+    if not cache:
         load()
-    item = _cache.get(plugin_id)
+        cache = _cache()
+    item = cache.get(plugin_id)
     if not item:
         return None
     if enabled_flag is not None:
@@ -80,6 +92,3 @@ def update(plugin_id: str, enabled_flag: Optional[bool] = None, plugin_config: O
         )
         connection().commit()
     return item
-
-
-load()

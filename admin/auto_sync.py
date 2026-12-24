@@ -11,50 +11,55 @@ from loguru import logger
 from utils.contact_manager import contact_manager
 from utils.group_manager import group_manager
 
-_busy = False
-_last: dict = {"ts": 0, "contacts": "", "groups": "", "reason": "", "message": ""}
+
+def _sync() -> dict:
+    from admin.accounts import current
+    return current().sync
 
 
 def snapshot() -> dict:
+    state = _sync()
+    last = state.get("last") or {}
     return {
-        "lastTs": int(_last.get("ts") or 0),
-        "contacts": _last.get("contacts") or "",
-        "groups": _last.get("groups") or "",
-        "running": _busy,
-        "reason": _last.get("reason") or "",
-        "message": _last.get("message") or "",
+        "lastTs": int(last.get("ts") or 0),
+        "contacts": last.get("contacts") or "",
+        "groups": last.get("groups") or "",
+        "running": bool(state.get("busy")),
+        "reason": last.get("reason") or "",
+        "message": last.get("message") or "",
         "timerEnabled": False,
     }
 
 
 async def run_once(reason: str = "manual") -> dict:
     """同步通讯录与群名。仅管理页手动触发。"""
-    global _busy
-    if _busy:
+    state = _sync()
+    last = state.setdefault("last", {"ts": 0, "contacts": "", "groups": "", "reason": "", "message": ""})
+    if state.get("busy"):
         return {"ok": False, "message": "同步进行中，请稍候", "snapshot": snapshot()}
-    _busy = True
-    _last["reason"] = reason
-    _last["message"] = "正在同步通讯录与群名…"
+    state["busy"] = True
+    last["reason"] = reason
+    last["message"] = "正在同步通讯录与群名…"
     logger.info(f"auto_sync 开始 reason={reason}")
     try:
-        _last["message"] = "正在同步通讯录…"
+        last["message"] = "正在同步通讯录…"
         contacts = await contact_manager.sync_from_wechat()
-        _last["message"] = "正在同步群名…"
+        last["message"] = "正在同步群名…"
         groups = await group_manager.sync_names()
-        _last["ts"] = int(time.time())
-        _last["contacts"] = contacts.get("message") or f"total={contacts.get('total')}"
-        _last["groups"] = f"updated={groups.get('updated')} failed={groups.get('failed')}"
-        _last["message"] = "同步完成"
-        logger.info(f"auto_sync 完成 contacts={_last['contacts']} groups={_last['groups']}")
+        last["ts"] = int(time.time())
+        last["contacts"] = contacts.get("message") or f"total={contacts.get('total')}"
+        last["groups"] = f"updated={groups.get('updated')} failed={groups.get('failed')}"
+        last["message"] = "同步完成"
+        logger.info(f"auto_sync 完成 contacts={last['contacts']} groups={last['groups']}")
         return {"ok": True, "contacts": contacts, "groups": groups, "snapshot": snapshot()}
     finally:
-        _busy = False
-        if _last.get("message") in (
+        state["busy"] = False
+        if last.get("message") in (
             "正在同步通讯录…",
             "正在同步群名…",
             "正在同步通讯录与群名…",
         ):
-            _last["message"] = ""
+            last["message"] = ""
 
 
 def start() -> Optional[object]:

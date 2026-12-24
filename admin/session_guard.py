@@ -17,13 +17,15 @@ _QR_WAIT_SECONDS = 180
 _CHECK_INTERVAL = 60
 _COOLDOWN_SECONDS = 120
 
-_lock = asyncio.Lock()
-_recovering = False
-_last_trigger_ts = 0.0
 _task: Optional[asyncio.Task] = None
-# 曾经确认心跳开启过：之后 enabled 变 false 视为失败停机（排除从未登录 / 手动关心跳）
-_expect_heartbeat = False
-_idle_notified = False
+
+
+def _guard() -> dict:
+    from admin.accounts import current
+    guard = current().guard
+    if guard.get("lock") is None:
+        guard["lock"] = asyncio.Lock()
+    return guard
 
 
 def _wxid() -> str:
@@ -32,30 +34,31 @@ def _wxid() -> str:
 
 def mark_expect_heartbeat(enabled: bool = True) -> None:
     """登录成功或手动开心跳后调用，启用「开关消失即掉线」检测。"""
-    global _expect_heartbeat, _idle_notified
-    _expect_heartbeat = bool(enabled)
+    guard = _guard()
+    guard["expect_heartbeat"] = bool(enabled)
     if enabled:
-        _idle_notified = False
+        guard["idle_notified"] = False
 
 
 def expect_heartbeat() -> bool:
-    return bool(_expect_heartbeat)
+    return bool(_guard().get("expect_heartbeat"))
 
 
 def _mark_online() -> None:
     mark_expect_heartbeat(True)
     try:
-        import wechat_syncer
-        wechat_syncer.login_status = "online"
+        from admin.accounts import current
+        current().login_status = "online"
     except Exception:
         pass
 
 
 def _mark_offline() -> None:
     try:
-        import wechat_syncer
-        if wechat_syncer.login_status != "offline":
-            wechat_syncer.login_status = "offline"
+        from admin.accounts import current
+        acc = current()
+        if acc.login_status != "offline":
+            acc.login_status = "offline"
     except Exception:
         pass
 
@@ -76,7 +79,7 @@ async def _heartbeat_snapshot() -> Optional[dict]:
 
 async def on_offline(source: str = "callback") -> None:
     """由回调或定时检测触发。心跳仍在跑时忽略，确认停机后再恢复。"""
-    global _last_trigger_ts
+    guard = _guard()
     snapshot = await _heartbeat_snapshot()
     if snapshot is None:
         logger.debug(f"session_guard 无法确认心跳状态，忽略掉线触发 source={source}")
@@ -90,22 +93,22 @@ async def on_offline(source: str = "callback") -> None:
         return
 
     now = time.time()
-    if now - _last_trigger_ts < _COOLDOWN_SECONDS and _recovering:
+    if now - float(guard.get("last_trigger_ts") or 0) < _COOLDOWN_SECONDS and guard.get("recovering"):
         logger.debug(f"session_guard 忽略重复触发 source={source}")
         return
-    if _recovering:
+    if guard.get("recovering"):
         logger.debug(f"session_guard 恢复进行中，忽略 source={source}")
         return
-    _last_trigger_ts = now
+    guard["last_trigger_ts"] = now
     asyncio.create_task(_recover(source))
 
 
 async def _recover(source: str) -> None:
-    global _recovering
-    async with _lock:
-        if _recovering:
+    guard = _guard()
+    async with guard["lock"]:
+        if guard.get("recovering"):
             return
-        _recovering = True
+        guard["recovering"] = True
 
     try:
         wxid = _wxid()
@@ -176,14 +179,14 @@ async def _recover(source: str) -> None:
         logger.error(f"session_guard 恢复异常: {e}", exc_info=True)
         send_text(f"登录自动恢复异常：{e}")
     finally:
-        _recovering = False
+        _guard()["recovering"] = False
 
 
 async def _notify_idle_heartbeat(last: str) -> None:
-    global _idle_notified
-    if _idle_notified:
+    guard = _guard()
+    if guard.get("idle_notified"):
         return
-    _idle_notified = True
+    guard["idle_notified"] = True
     tip = "自动心跳当前未运行。若登录仍然有效，请在管理页手动开启自动心跳。"
     if last:
         tip = f"{tip}\n最近日志：{last}"
@@ -191,41 +194,52 @@ async def _notify_idle_heartbeat(last: str) -> None:
     send_text(tip)
 
 
+async def _check_account() -> None:
+    guard = _guard()
+    wxid = _wxid()
+    if not wxid or guard.get("recovering"):
+        return
+    snapshot = await _heartbeat_snapshot()
+    if snapshot is None:
+        return
+    enabled = bool(snapshot.get("enabled"))
+    last = snapshot.get("last") or ""
+    if enabled:
+        guard["idle_notified"] = False
+        if not guard.get("expect_heartbeat"):
+            mark_expect_heartbeat(True)
+            logger.info("session_guard 检测到自动心跳已开启，开始监视停机")
+        try:
+            from admin.accounts import current
+            if current().login_status != "online":
+                current().login_status = "online"
+        except Exception:
+            pass
+        return
+    if call_wechat_api.heartbeat_fail_stopped(last):
+        logger.warning("session_guard 检测到自动心跳已停止连接，触发扫码恢复")
+        _mark_offline()
+        await on_offline("auto_heartbeat_disabled")
+        return
+    if not guard.get("expect_heartbeat"):
+        return
+    logger.warning("session_guard 检测到自动心跳未运行，提示手动开启")
+    await _notify_idle_heartbeat(last)
+
+
 async def _watch_heartbeat_enabled() -> None:
     """定时根据 AutoHeartBeatLog 判断自动心跳是否仍开启。"""
-    global _expect_heartbeat, _idle_notified
+    from admin import accounts
+
     while True:
         try:
             await asyncio.sleep(_CHECK_INTERVAL)
-            wxid = _wxid()
-            if not wxid or _recovering:
-                continue
-            snapshot = await _heartbeat_snapshot()
-            if snapshot is None:
-                continue
-            enabled = bool(snapshot.get("enabled"))
-            last = snapshot.get("last") or ""
-            if enabled:
-                _idle_notified = False
-                if not _expect_heartbeat:
-                    mark_expect_heartbeat(True)
-                    logger.info("session_guard 检测到自动心跳已开启，开始监视停机")
+            for acc in accounts.all_accounts():
+                token = accounts.bind(acc.id)
                 try:
-                    import wechat_syncer
-                    if wechat_syncer.login_status != "online":
-                        wechat_syncer.login_status = "online"
-                except Exception:
-                    pass
-                continue
-            if call_wechat_api.heartbeat_fail_stopped(last):
-                logger.warning("session_guard 检测到自动心跳已停止连接，触发扫码恢复")
-                _mark_offline()
-                await on_offline("auto_heartbeat_disabled")
-                continue
-            if not _expect_heartbeat:
-                continue
-            logger.warning("session_guard 检测到自动心跳未运行，提示手动开启")
-            await _notify_idle_heartbeat(last)
+                    await _check_account()
+                finally:
+                    accounts.reset(token)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -233,10 +247,11 @@ async def _watch_heartbeat_enabled() -> None:
 
 
 def snapshot() -> dict:
+    guard = _guard()
     return {
-        "recovering": bool(_recovering),
-        "lastTrigger": int(_last_trigger_ts or 0),
-        "expectHeartbeat": bool(_expect_heartbeat),
+        "recovering": bool(guard.get("recovering")),
+        "lastTrigger": int(guard.get("last_trigger_ts") or 0),
+        "expectHeartbeat": bool(guard.get("expect_heartbeat")),
         "checkInterval": _CHECK_INTERVAL,
     }
 

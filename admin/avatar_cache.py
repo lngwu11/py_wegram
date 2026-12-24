@@ -31,7 +31,7 @@ def ensure_dir() -> None:
 def public_url(wxid: str) -> str:
     if not wxid:
         return ""
-    return "/admin/avatar/" + quote(wxid, safe="")
+    return config.account_url("/admin/avatar/" + quote(wxid, safe=""))
 
 
 def _digest(wxid: str) -> str:
@@ -87,11 +87,20 @@ def _needs_refresh(wxid: str, remote: str) -> bool:
     return bool(remote) and bool(old_remote) and remote != old_remote
 
 
+def _scope(wxid: str) -> str:
+    try:
+        from admin.accounts import current_id
+        return f"{current_id()}:{wxid}"
+    except Exception:
+        return wxid
+
+
 def _lock_for(wxid: str) -> asyncio.Lock:
-    lock = _locks.get(wxid)
+    key = _scope(wxid)
+    lock = _locks.get(key)
     if lock is None:
         lock = asyncio.Lock()
-        _locks[wxid] = lock
+        _locks[key] = lock
     return lock
 
 
@@ -138,7 +147,8 @@ def schedule_refresh(wxid: str, remote: str) -> None:
         return
     if not _needs_refresh(wxid, remote):
         return
-    existing = _inflight.get(wxid)
+    key = _scope(wxid)
+    existing = _inflight.get(key)
     if existing and not existing.done():
         return
 
@@ -146,10 +156,10 @@ def schedule_refresh(wxid: str, remote: str) -> None:
         try:
             await _download(wxid, remote)
         finally:
-            _inflight.pop(wxid, None)
+            _inflight.pop(key, None)
 
     try:
-        _inflight[wxid] = asyncio.create_task(_job())
+        _inflight[key] = asyncio.create_task(_job())
     except RuntimeError:
         pass
 

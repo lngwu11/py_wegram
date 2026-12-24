@@ -14,12 +14,19 @@ def main():
     if args.env_file:
         config.set_env_file(args.env_file)
 
+    from admin.accounts import all_accounts, bind, ensure_ready, reset
     from admin.maintenance import run_startup_maintenance
     from utils import caichengyu
     import wechat_syncer
 
+    ensure_ready()
     run_startup_maintenance()
-    caichengyu.init(config.runtime_path("chat_images"))
+    for acc in all_accounts():
+        token = bind(acc.id)
+        try:
+            caichengyu.init(config.runtime_path("chat_images"))
+        finally:
+            reset(token)
     wechat_syncer.start()
 
 

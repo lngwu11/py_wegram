@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { withAccount } from "@/lib/api";
 
 const CACHE_NAME = "wegram-avatars-v1";
 const memory = new Map<string, string>();
@@ -20,6 +21,7 @@ function initial(label: string) {
 async function resolveCached(src: string): Promise<string> {
   if (!src) return "";
   if (src.startsWith("blob:") || src.startsWith("data:")) return src;
+  src = withAccount(src);
   const hit = memory.get(src);
   if (hit) return hit;
   const wait = pending.get(src);
@@ -81,7 +83,8 @@ export function Avatar({
   size?: number;
   className?: string;
 }) {
-  const [url, setUrl] = useState(() => (src ? memory.get(src) || "" : ""));
+  const scoped = src ? withAccount(src) : "";
+  const [url, setUrl] = useState(() => (scoped ? memory.get(scoped) || "" : ""));
   const [broken, setBroken] = useState(false);
 
   useEffect(() => {
@@ -91,7 +94,8 @@ export function Avatar({
       setUrl("");
       return;
     }
-    const cached = memory.get(src);
+    const key = withAccount(src);
+    const cached = memory.get(key);
     if (cached) {
       setUrl(cached);
       return;

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle } from "lucide-react";
-import { api, wsUrl } from "@/lib/api";
+import { api, currentAccount, wsUrl } from "@/lib/api";
 import { isMobileNow } from "@/lib/nav";
 import type { Conversation, MessageItem, StatusPayload } from "@/lib/types";
 import { useHideTabs } from "@/components/chrome";
@@ -18,7 +18,7 @@ type Thread = { items: MessageItem[]; hasMore: boolean };
 const LISTS: Folder[] = ["chat", "official"];
 
 function cacheKey(kind: string) {
-  return "wegram.conversations." + kind;
+  return "wegram.conversations." + (currentAccount() || "default") + "." + kind;
 }
 
 function readConvCache(kind: string): Conversation[] | undefined {

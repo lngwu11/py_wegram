@@ -11,7 +11,7 @@ import config
 
 
 def _webhook_url() -> str:
-    return (config.cfg.ntfy_url or "").strip()
+    return (config.current_ntfy_url() or "").strip()
 
 
 def _is_wecom(url: str) -> bool:

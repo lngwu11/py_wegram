@@ -240,6 +240,8 @@ async def process_callback_message(message_data: Dict[str, Any]) -> None:
         if message_info["FromUserName"] == "weixin":
             return
 
+        from admin.accounts import current_id
+        message_info["_account_id"] = current_id()
         await message_processor.add_message_async(message_info)
 
     except Exception as e:
@@ -491,8 +493,17 @@ class MessageProcessor:
                 # 等待消息
                 message = await asyncio.wait_for(self.queue.get(), timeout=1.0)
 
-                # 处理消息
-                await _process_message_async(message)
+                # 处理消息。队列跑在独立线程，账号上下文要在这里重新绑定。
+                from admin import accounts
+                account_id = ""
+                if isinstance(message, dict):
+                    account_id = str(message.pop("_account_id", "") or "")
+                token = accounts.bind(account_id) if account_id else None
+                try:
+                    await _process_message_async(message)
+                finally:
+                    if token is not None:
+                        accounts.reset(token)
                 self.queue.task_done()
 
             except asyncio.TimeoutError:

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { FileText } from "lucide-react";
 import type { MessageItem, MessageRich } from "@/lib/types";
+import { withAccount } from "@/lib/api";
 import { emojiOnly } from "@/lib/wechat-emoji";
 import { ImageViewer } from "@/components/image-viewer";
 import { WxText } from "@/components/wx-text";
@@ -61,7 +62,8 @@ function PreviewImage({
 }
 
 function EmojiBody({ rich, fallback, msgId }: { rich: MessageRich; fallback: string; msgId: string }) {
-  const src = rich.mediaUrl || rich.url || (msgId ? `/admin/media/sticker/${msgId}` : "");
+  const raw = rich.mediaUrl || rich.url || (msgId ? `/admin/media/sticker/${msgId}` : "");
+  const src = raw ? withAccount(raw) : "";
   return (
     <PreviewImage
       src={src}
@@ -73,8 +75,8 @@ function EmojiBody({ rich, fallback, msgId }: { rich: MessageRich; fallback: str
 }
 
 function PhotoBody({ item }: { item: MessageItem }) {
-  const src = item.mediaUrl || "";
-  const fallback = item.msg_id ? `/admin/media/image/${item.msg_id}` : "";
+  const src = item.mediaUrl ? withAccount(item.mediaUrl) : "";
+  const fallback = item.msg_id ? withAccount(`/admin/media/image/${item.msg_id}`) : "";
   return (
     <PreviewImage
       src={src || fallback}
@@ -168,7 +170,7 @@ export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }
       {!isImage && item.mediaUrl ? (
         <a
           className="flex w-[220px] items-center gap-3 rounded-md bg-white px-3 py-2.5 text-sm text-ink no-underline"
-          href={item.mediaUrl}
+          href={withAccount(item.mediaUrl)}
           target="_blank"
           rel="noreferrer"
         >

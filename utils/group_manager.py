@@ -308,4 +308,10 @@ def _text(value) -> str:
     return ""
 
 
-group_manager = GroupMemberManager()
+class _GroupProxy:
+    def __getattr__(self, name):
+        from admin.accounts import current
+        return getattr(current().groups, name)
+
+
+group_manager = _GroupProxy()

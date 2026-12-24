@@ -7,18 +7,25 @@ from utils import call_wechat_api
 
 _WXID_KEYS = ("wxid", "Wxid", "userName", "UserName", "UserName_", "string")
 
-state = {
-    "phase": "idle",
-    "step": "idle",
-    "message": "",
-    "uuid": "",
-    "qrBase64": "",
-    "needCode": False,
-    "ticket": "",
-    "officialUrl": "",
-    "scanStatus": None,
-    "updatedAt": 0,
-}
+class _StateProxy:
+    def _data(self) -> dict:
+        from admin.accounts import current
+        return current().login_state
+
+    def update(self, *args, **kwargs) -> None:
+        self._data().update(*args, **kwargs)
+
+    def get(self, key, default=None):
+        return self._data().get(key, default)
+
+    def __getitem__(self, key):
+        return self._data()[key]
+
+    def __setitem__(self, key, value) -> None:
+        self._data()[key] = value
+
+
+state = _StateProxy()
 
 
 def _set_state(**kwargs: Any) -> None:
@@ -70,18 +77,16 @@ def _scan_status(result: dict) -> Optional[int]:
 
 
 def apply_wxid(wxid: str) -> None:
-    raw = config.load_raw_config()
-    raw.setdefault("service", {})["wxid"] = wxid
-    config.save_raw_config(raw)
+    from admin.accounts import persist_wxid
+    persist_wxid(wxid)
 
 
 def save_device_id(device_id: str) -> None:
     device_id = (device_id or "").strip()
     if not device_id:
         return
-    raw = config.load_raw_config()
-    raw.setdefault("service", {})["device_id"] = device_id
-    config.save_raw_config(raw)
+    from admin.accounts import persist_device_id
+    persist_device_id(device_id)
 
 
 def _persist_device_id_from_result(result: Any) -> str:
@@ -134,8 +139,8 @@ async def _open_heartbeat(wxid: str) -> str:
             scanStatus=2,
         )
         try:
-            import wechat_syncer
-            wechat_syncer.login_status = "online"
+            from admin.accounts import current
+            current().login_status = "online"
         except Exception:
             pass
         try:

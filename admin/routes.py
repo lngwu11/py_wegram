@@ -3,7 +3,7 @@ import os
 from aiohttp import web
 
 import config
-from admin import auth, login_flow
+from admin import accounts, auth, login_flow
 from api.wechat_api import wechat_api
 from admin.hub import hub
 from admin.db import load_profiles, set_custom_name
@@ -25,6 +25,8 @@ def register(app: web.Application) -> None:
     app.router.add_get("/admin/api/session", session_info)
     app.router.add_post("/admin/api/login", admin_sign_in)
     app.router.add_post("/admin/api/logout", admin_sign_out)
+    app.router.add_get("/admin/api/accounts", admin_accounts)
+    app.router.add_post("/admin/api/accounts", admin_account_add)
     app.router.add_get("/admin/api/status", admin_status)
     app.router.add_get("/admin/api/heartbeat-log", admin_heartbeat_log)
     app.router.add_get("/admin/api/config", admin_get_config)
@@ -137,12 +139,31 @@ async def admin_sign_out(request):
     return auth.clear_cookie(_json({"ok": True}))
 
 
-_last_heartbeat = ""
+async def admin_accounts(_request):
+    items = [item.public() for item in accounts.all_accounts()]
+    return _json({
+        "current": accounts.current_id(),
+        "multi": accounts.multi(),
+        "items": items,
+    })
+
+
+async def admin_account_add(request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        item = accounts.add_account(str(body.get("baseurl") or ""))
+    except ValueError as e:
+        return _json({"ok": False, "message": str(e)}, status=400)
+    except Exception as e:
+        return _json({"ok": False, "message": str(e)}, status=500)
+    return _json({"ok": True, "item": item})
 
 
 async def admin_status(_request):
     import wechat_handler
-    import wechat_syncer
 
     self_wxid = config.cfg.service.wxid or config.WXID or ""
     self_avatar = ""
@@ -157,13 +178,15 @@ async def admin_status(_request):
         self_avatar = ""
 
     return _json({
+        "account": accounts.current_id(),
+        "accounts": [item.public() for item in accounts.all_accounts()],
         "wxid": config.cfg.service.wxid,
         "avatar": self_avatar,
         "baseurl": config.cfg.service.baseurl,
         "port": config.cfg.service.port,
         "callback": f"/msg/SyncMessage/{config.WXID}" if config.WXID else "/msg/SyncMessage/",
-        "login": wechat_syncer.login_status,
-        "lastHeartbeat": _last_heartbeat,
+        "login": accounts.current().login_status,
+        "lastHeartbeat": accounts.current().last_heartbeat,
         "queue": wechat_handler.message_processor.get_queue_size(),
         "deviceId": config.cfg.service.device_id,
         "flow": login_flow.public_state(),
@@ -173,34 +196,43 @@ async def admin_status(_request):
 
 
 async def admin_heartbeat_log(_request):
-    global _last_heartbeat
     from utils import call_wechat_api
 
+    acc = accounts.current()
     last = ""
     log = await call_wechat_api.auto_heart_beat_log(config.cfg.service.wxid, timeout=3)
     if isinstance(log, dict):
         data = log.get("Data") or []
         if data:
             last = data[0]
-            _last_heartbeat = last
-    return _json({"lastHeartbeat": last or _last_heartbeat})
+            acc.last_heartbeat = last
+    return _json({"lastHeartbeat": last or acc.last_heartbeat})
 
 
 async def admin_get_config(_request):
     data = config.cfg.model_dump()
+    acc = accounts.current()
     data["admin"] = {"username": config.cfg.admin.username}
+    data["ntfy_url"] = acc.ntfy_url
+    data.setdefault("service", {})
+    data["service"]["wxid"] = acc.wxid
+    data["service"]["baseurl"] = acc.baseurl
+    data["service"]["device_id"] = acc.device_id
+    data["account"] = acc.public()
     return _json(data)
 
 
 async def admin_put_config(request):
     body = await request.json()
     raw = config.load_raw_config()
-    for key in ("ntfy_url", "media"):
-        if key in body:
-            raw[key] = body[key]
-    if "device_id" in body:
-        raw.setdefault("service", {})["device_id"] = str(body.get("device_id") or "").strip()
+    if "media" in body:
+        raw["media"] = body["media"]
     try:
+        accounts.persist_account_settings(
+            baseurl=body.get("baseurl") if "baseurl" in body else None,
+            device_id=body.get("device_id") if "device_id" in body else None,
+            ntfy_url=body.get("ntfy_url") if "ntfy_url" in body else None,
+        )
         config.save_raw_config(raw)
     except Exception as e:
         return _json({"ok": False, "message": str(e)}, status=400)
@@ -886,7 +918,7 @@ async def admin_sync_status(_request):
 async def admin_message_ws(request):
     ws = web.WebSocketResponse(heartbeat=20)
     await ws.prepare(request)
-    await hub.register(ws)
+    await hub.register(ws, accounts.current_id())
     try:
         async for _msg in ws:
             pass
@@ -976,10 +1008,21 @@ async def admin_auth_middleware(request, handler):
     if request.method == "OPTIONS":
         return await handler(request)
     path = request.path
-    protected = path.startswith("/admin/api/") or path.startswith("/admin/ws/") or path.startswith("/admin/media/")
+    protected = (
+        path.startswith("/admin/api/")
+        or path.startswith("/admin/ws/")
+        or path.startswith("/admin/media/")
+        or path.startswith("/admin/avatar/")
+    )
     public = path in ("/admin/api/session", "/admin/api/login", "/admin/api/logout")
     if protected and not public:
         denied = auth.require(request)
         if denied:
             return denied
-    return await handler(request)
+    if not path.startswith("/admin/"):
+        return await handler(request)
+    token = accounts.bind(accounts.resolve_request_id(request))
+    try:
+        return await handler(request)
+    finally:
+        accounts.reset(token)
