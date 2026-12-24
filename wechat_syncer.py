@@ -9,8 +9,12 @@ from loguru import logger
 from admin.routes import admin_auth_middleware, register, serve_frontend
 from admin import session_guard
 import config
-from config import WXID, PORT
 from wechat_handler import process_callback_message
+
+
+def callback_path() -> str:
+    wxid = (config.WXID or "").strip()
+    return f"/msg/SyncMessage/{wxid}" if wxid else "/msg/SyncMessage/"
 
 
 class MessageDeduplicator:
@@ -211,9 +215,10 @@ async def create_app():
     """创建aiohttp应用"""
     app = web.Application(middlewares=[cors_middleware, admin_auth_middleware])
 
-    # 添加路由 - 移除路径检查，因为路由已经处理了
-    app.router.add_post(f"/msg/SyncMessage/{WXID}", handle_message)
-    app.router.add_options(f"/msg/SyncMessage/{WXID}", handle_options)
+    # 登录前 WXID 可为空；登录后写回新 wxid 时仍要能接收回调
+    for path in ("/msg/SyncMessage", "/msg/SyncMessage/", "/msg/SyncMessage/{wxid}"):
+        app.router.add_post(path, handle_message)
+        app.router.add_options(path, handle_options)
     register(app)
 
     # 添加健康检查路由
@@ -234,13 +239,13 @@ async def run_server():
         runner = web.AppRunner(app)
         await runner.setup()
 
-        site = web.TCPSite(runner, '0.0.0.0', PORT)
+        site = web.TCPSite(runner, '0.0.0.0', config.PORT)
         await site.start()
 
         session_guard.start()
 
-        logger.info(f"✅ 微信消息服务启动, 端口: {PORT}, 路径: /msg/SyncMessage/{WXID}")
-        logger.info(f"✅ 管理页面: http://127.0.0.1:{PORT}/")
+        logger.info(f"✅ 微信消息服务启动, 端口: {config.PORT}, 路径: {callback_path()}")
+        logger.info(f"✅ 管理页面: http://127.0.0.1:{config.PORT}/")
         logger.info(f"✅ 协议服务: {config.BASE_URL}")
 
         # 保持服务运行
@@ -255,7 +260,7 @@ async def run_server():
 
     except OSError as e:
         if e.errno == 48:
-            logger.error(f"⚠️ 端口 {PORT} 已被占用")
+            logger.error(f"⚠️ 端口 {config.PORT} 已被占用")
         else:
             logger.error(f"❌ 网络错误: {e}")
     except Exception as e:
@@ -264,9 +269,9 @@ async def run_server():
 
 async def main():
     """异步主函数"""
-    # 检查配置
-    if not PORT or not WXID:
-        logger.error("❌ PORT 和 WXID 配置不能为空")
+    # WXID 首次可留空，登录成功后再写回
+    if not config.PORT:
+        logger.error("❌ PORT 配置不能为空")
         return
 
     # 启动异步服务器

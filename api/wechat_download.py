@@ -9,7 +9,6 @@ from loguru import logger
 
 import config
 from api.wechat_api import wechat_api
-from config import WXID
 
 
 def _as_int(value, default=0) -> int:
@@ -121,7 +120,7 @@ async def chunked_download(api_path: str, msg_id: str, from_wxid: str, data_json
                     cdn_body = {
                         "FileAesKey": aeskey,
                         "FileNo": cdnurl,
-                        "Wxid": WXID
+                        "Wxid": config.WXID
                     }
                     response_data = await wechat_api("GET_IMAGE_CDN", cdn_body)
 
@@ -170,7 +169,7 @@ async def chunked_download(api_path: str, msg_id: str, from_wxid: str, data_json
                             "StartPos": next_start_pos
                         },
                         "UserName": "",
-                        "Wxid": WXID
+                        "Wxid": config.WXID
                     }
                 else:
                     payload = {
@@ -181,7 +180,7 @@ async def chunked_download(api_path: str, msg_id: str, from_wxid: str, data_json
                             "DataLen": _as_int(next_chunk_size),
                             "StartPos": _as_int(next_start_pos)
                         },
-                        "Wxid": WXID,
+                        "Wxid": config.WXID,
                         "ToWxid": from_wxid
                     }
 
@@ -226,7 +225,7 @@ async def chunked_download(api_path: str, msg_id: str, from_wxid: str, data_json
                                         "StartPos": 0
                                     },
                                     "UserName": "",
-                                    "Wxid": WXID
+                                    "Wxid": config.WXID
                                 }
                             else:
                                 temp_payload = {
@@ -236,7 +235,7 @@ async def chunked_download(api_path: str, msg_id: str, from_wxid: str, data_json
                                         "DataLen": _as_int(chunk_size),
                                         "StartPos": 0
                                     },
-                                    "Wxid": WXID,
+                                    "Wxid": config.WXID,
                                     "ToWxid": from_wxid
                                 }
 

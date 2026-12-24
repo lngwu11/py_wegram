@@ -161,7 +161,7 @@ async def admin_status(_request):
         "avatar": self_avatar,
         "baseurl": config.cfg.service.baseurl,
         "port": config.cfg.service.port,
-        "callback": f"/msg/SyncMessage/{config.WXID}",
+        "callback": f"/msg/SyncMessage/{config.WXID}" if config.WXID else "/msg/SyncMessage/",
         "login": wechat_syncer.login_status,
         "lastHeartbeat": _last_heartbeat,
         "queue": wechat_handler.message_processor.get_queue_size(),
