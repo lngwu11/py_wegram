@@ -19,7 +19,7 @@ def main():
     import wechat_syncer
 
     run_startup_maintenance()
-    caichengyu.init("chat_images")
+    caichengyu.init(config.runtime_path("chat_images"))
     wechat_syncer.start()
 
 

@@ -21,10 +21,7 @@ class GroupMemberManager:
         """
         if json_file_path is None:
             # 使用用户指定的默认路径: 项目根目录/group.json
-            self.json_file_path = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                "group.json"
-            )
+            self.json_file_path = config.runtime_path("group.json")
         else:
             self.json_file_path = json_file_path
 

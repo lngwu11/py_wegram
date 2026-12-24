@@ -30,8 +30,8 @@ def _lock(msg_id: str) -> asyncio.Lock:
 def _existing(media_path: str) -> str:
     if not media_path:
         return ""
-    full = os.path.realpath(os.path.join(config.ROOT, media_path.replace("/", os.sep)))
-    root = os.path.realpath(os.path.join(config.ROOT, "chat_images"))
+    full = os.path.realpath(config.resolve_media_path(media_path))
+    root = os.path.realpath(config.runtime_path("chat_images"))
     if full != root and not full.startswith(root + os.sep):
         return ""
     return full if os.path.isfile(full) and os.path.getsize(full) > 0 else ""
@@ -70,7 +70,7 @@ async def ensure_image(msg_id: str) -> str:
             return ""
 
         from_wxid = row.get("from_wxid") or ""
-        save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_images"), row.get("create_time") or 0)
+        save_dir = dated_media_dir(config.runtime_path("chat_images"), row.get("create_time") or 0)
         try:
             result = await chunked_download(
                 "GET_IMAGE", msg_id, from_wxid, data, "img", "png", save_dir
@@ -83,7 +83,7 @@ async def ensure_image(msg_id: str) -> str:
         if not ok:
             _failed[msg_id] = time.time()
             return ""
-        rel = os.path.relpath(path, config.ROOT).replace("\\", "/")
+        rel = config.media_relpath(path)
         message_store.update_media(msg_id, rel)
         _failed.pop(msg_id, None)
         return path

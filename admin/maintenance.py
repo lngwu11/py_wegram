@@ -137,7 +137,10 @@ def purge_noise_messages() -> int:
             "DELETE FROM messages WHERE msg_type IN ('open_chat','bizlivenotify','qy_chat_update','74','paymsg')"
         )
         message_store.conn.commit()
-        return cur.rowcount or 0
+        deleted = cur.rowcount or 0
+    if deleted:
+        message_store.rebuild_conversations()
+    return deleted
 
 
 def _day_from_ts(ts) -> str:
@@ -194,9 +197,9 @@ def migrate_flat_media() -> int:
         if not _is_flat_media_rel(rel):
             continue
         root, name = rel.split("/", 1)
-        src = os.path.join(config.ROOT, root, name)
+        src = os.path.join(config.runtime_path(root), name)
         day = _day_from_ts(row["create_time"])
-        dest = os.path.join(config.ROOT, root, day, name)
+        dest = os.path.join(config.runtime_path(root), day, name)
         final = _move_file(src, dest)
         if not final:
             continue
@@ -206,7 +209,7 @@ def migrate_flat_media() -> int:
         moved += 1
 
     for root_name in _MEDIA_ROOTS:
-        base = os.path.join(config.ROOT, root_name)
+        base = config.runtime_path(root_name)
         if not os.path.isdir(base):
             continue
         for name in os.listdir(base):
@@ -244,6 +247,7 @@ def purge_old_messages(keep_years: int = _MESSAGE_KEEP_YEARS) -> int:
         media_paths = [_normalize_rel(row["media_path"]) for row in rows if row["media_path"]]
         message_store.conn.executemany("DELETE FROM messages WHERE msg_id=?", [(mid,) for mid in ids])
         message_store.conn.commit()
+    message_store.rebuild_conversations()
 
     for rel in media_paths:
         if not rel or ".." in rel.split("/"):
@@ -251,8 +255,8 @@ def purge_old_messages(keep_years: int = _MESSAGE_KEEP_YEARS) -> int:
         root = rel.split("/", 1)[0]
         if root not in _MEDIA_ROOTS:
             continue
-        full = os.path.realpath(os.path.join(config.ROOT, rel.replace("/", os.sep)))
-        allowed = os.path.realpath(os.path.join(config.ROOT, root))
+        full = os.path.realpath(config.resolve_media_path(rel))
+        allowed = os.path.realpath(config.runtime_path(root))
         if full == allowed or not full.startswith(allowed + os.sep):
             continue
         try:

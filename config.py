@@ -103,7 +103,11 @@ def resolve_env_file(explicit: str = "") -> str:
 ROOT = app_dir()
 CONFIG_PATH = resolve_env_file()
 ENV_PATH = CONFIG_PATH
+# 未指定 DATA_DIR 时保持旧布局：库在 data/，日志和媒体在项目根。
+# 指定 DATA_DIR 后，数据库、日志、媒体、头像都写到该目录。
 DATA_DIR = os.path.join(ROOT, "data")
+RUNTIME_ROOT = ROOT
+INSTANCE_DIR = ""
 WEB_DIR = resource_dir("web")
 WEB_LEGACY_DIR = resource_dir("web_legacy")
 
@@ -225,6 +229,62 @@ def load_config(file_path: str) -> Config:
     return _config_from_values(parse_env_file(file_path))
 
 
+def _abs_path(path: str) -> str:
+    text = (path or "").strip()
+    if not text:
+        return ""
+    if os.path.isabs(text):
+        return os.path.abspath(text)
+    return os.path.abspath(os.path.join(ROOT, text))
+
+
+def bind_runtime_dirs(file_values: Optional[Dict[str, str]] = None) -> None:
+    """按当前 .env 绑定运行目录。须在导入数据库/媒体模块之前调用。"""
+    global DATA_DIR, RUNTIME_ROOT, INSTANCE_DIR
+    values = file_values if file_values is not None else parse_env_file(CONFIG_PATH)
+    raw = _env_get("DATA_DIR", values, "")
+    if raw:
+        INSTANCE_DIR = _abs_path(raw)
+        os.makedirs(INSTANCE_DIR, exist_ok=True)
+        DATA_DIR = INSTANCE_DIR
+        RUNTIME_ROOT = INSTANCE_DIR
+        return
+    INSTANCE_DIR = ""
+    DATA_DIR = os.path.join(ROOT, "data")
+    RUNTIME_ROOT = ROOT
+
+
+def runtime_path(*parts: str) -> str:
+    return os.path.join(RUNTIME_ROOT, *parts)
+
+
+def media_relpath(path: str) -> str:
+    return os.path.relpath(path, RUNTIME_ROOT).replace("\\", "/")
+
+
+def resolve_media_path(rel: str) -> str:
+    text = (rel or "").replace("\\", "/").lstrip("/")
+    if not text:
+        return ""
+    return os.path.join(RUNTIME_ROOT, text.replace("/", os.sep))
+
+
+def resolve_logfile(logfile: Optional[str] = None) -> str:
+    text = (logfile if logfile is not None else cfg.logfile) or "./logs/wegram.log"
+    text = text.strip() or "./logs/wegram.log"
+    if os.path.isabs(text):
+        return os.path.abspath(text)
+    base = INSTANCE_DIR or ROOT
+    if text.startswith("./") or text.startswith(".\\"):
+        text = text[2:]
+    return os.path.abspath(os.path.join(base, text))
+
+
+def log_dir() -> str:
+    path = os.path.dirname(resolve_logfile())
+    return path or runtime_path("logs")
+
+
 def _raw_from_config(current: Config) -> dict:
     return {
         "logfile": current.logfile,
@@ -320,7 +380,9 @@ def set_env_file(path: str) -> None:
     global CONFIG_PATH, ENV_PATH, cfg, PORT, WXID, BASE_URL, watcher
     CONFIG_PATH = resolve_env_file(path)
     ENV_PATH = CONFIG_PATH
-    cfg = load_config(CONFIG_PATH)
+    values = parse_env_file(CONFIG_PATH)
+    cfg = _config_from_values(values)
+    bind_runtime_dirs(values)
     PORT = cfg.service.port
     WXID = cfg.service.wxid
     BASE_URL = cfg.service.baseurl
@@ -331,11 +393,12 @@ def set_env_file(path: str) -> None:
     watcher.start()
     logger.info(f"Using env file: {CONFIG_PATH}")
     logger.info(
-        "Config: port={} wxid={} baseurl={} device_id_set={}",
+        "Config: port={} wxid={} baseurl={} device_id_set={} data_dir={}",
         cfg.service.port,
         cfg.service.wxid,
         cfg.service.baseurl,
         bool(cfg.service.device_id),
+        DATA_DIR,
     )
 
 
@@ -344,6 +407,7 @@ set_config_path = set_env_file
 
 
 cfg = load_config(CONFIG_PATH)
+bind_runtime_dirs()
 
 
 def reload_config():
@@ -407,7 +471,10 @@ class Notifier:
 
     def __init__(self, url=""):
         self.url = url
-        logger.level(Notifier.LEVEL, no=35, color="<magenta><bold>")
+        try:
+            logger.level(Notifier.LEVEL, no=35, color="<magenta><bold>")
+        except (TypeError, ValueError):
+            pass
 
     def write(self, message):
         level = message.record["level"].name
@@ -433,7 +500,7 @@ class Notifier:
 
 
 def init_logger(logfile=None, level=None, ntfy_url=None):
-    logfile = logfile if logfile is not None else cfg.logfile
+    logfile = resolve_logfile(logfile if logfile is not None else cfg.logfile)
     level = level if level is not None else cfg.loglevel.upper()
     ntfy_url = ntfy_url if ntfy_url is not None else cfg.ntfy_url
     path, filename = os.path.split(logfile)
@@ -451,11 +518,12 @@ def init_logger(logfile=None, level=None, ntfy_url=None):
 init_logger()
 logger.info(f"Using env file: {CONFIG_PATH}")
 logger.info(
-    "Config: port={} wxid={} baseurl={} device_id_set={}",
+    "Config: port={} wxid={} baseurl={} device_id_set={} data_dir={}",
     cfg.service.port,
     cfg.service.wxid,
     cfg.service.baseurl,
     bool(cfg.service.device_id),
+    DATA_DIR,
 )
 
 watcher = ConfigWatcher(CONFIG_PATH, reload_callback=reload_config)

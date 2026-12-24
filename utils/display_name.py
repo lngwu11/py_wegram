@@ -84,7 +84,7 @@ def _load_log_names() -> None:
     if _log_loaded:
         return
     _log_loaded = True
-    log_dir = os.path.join(config.ROOT, "logs")
+    log_dir = config.log_dir()
     if not os.path.isdir(log_dir):
         return
     files = []

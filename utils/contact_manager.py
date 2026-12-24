@@ -35,7 +35,7 @@ class ContactManager:
         self.contacts = []
         self.wxid_to_contact = {}
         self.chatid_to_wxid = {}
-        self.contact_file_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "contact.json")
+        self.contact_file_path = config.runtime_path("contact.json")
         self._loaded = False
 
         # 初始加载联系人（同步方式，用于初始化）

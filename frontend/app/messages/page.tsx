@@ -17,6 +17,31 @@ type Thread = { items: MessageItem[]; hasMore: boolean };
 
 const LISTS: Folder[] = ["chat", "official"];
 
+function cacheKey(kind: string) {
+  return "wegram.conversations." + kind;
+}
+
+function readConvCache(kind: string): Conversation[] | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = sessionStorage.getItem(cacheKey(kind));
+    if (!raw) return undefined;
+    const data = JSON.parse(raw);
+    return Array.isArray(data) ? (data as Conversation[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeConvCache(kind: string, rows: Conversation[] | undefined) {
+  if (typeof window === "undefined" || !rows) return;
+  try {
+    sessionStorage.setItem(cacheKey(kind), JSON.stringify(rows));
+  } catch {
+    /* quota / private mode */
+  }
+}
+
 function readNav(): Nav {
   if (typeof window === "undefined") return { folder: "chat", peer: "", name: "" };
   const params = new URLSearchParams(window.location.search);
@@ -150,6 +175,14 @@ function MessagesInner() {
   }
 
   useEffect(() => {
+    const cachedChat = readConvCache("chat");
+    const cachedOfficial = readConvCache("official");
+    if (cachedChat && !client.getQueryData(["conversations", "chat"])) {
+      client.setQueryData(["conversations", "chat"], cachedChat);
+    }
+    if (cachedOfficial && !client.getQueryData(["conversations", "official"])) {
+      client.setQueryData(["conversations", "official"], cachedOfficial);
+    }
     const first = readNav();
     setNav(first);
     // 深链带 peer 视为已打开会话
@@ -161,12 +194,18 @@ function MessagesInner() {
   }, []);
 
   useEffect(() => {
-    if (chats.data) applyServerUnread(chats.data);
+    if (chats.data) {
+      applyServerUnread(chats.data);
+      writeConvCache("chat", chats.data);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats.data]);
 
   useEffect(() => {
-    if (officials.data) applyServerUnread(officials.data);
+    if (officials.data) {
+      applyServerUnread(officials.data);
+      writeConvCache("official", officials.data);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [officials.data]);
 
@@ -181,6 +220,34 @@ function MessagesInner() {
     socket.onmessage = (event) => {
       const payload = JSON.parse(event.data);
       const current = navRef.current.peer;
+      if (payload.event === "profile" && payload.peer) {
+        const patch = (list: Conversation[] | undefined) =>
+          list
+            ? list.map((row) =>
+                row.peer === payload.peer
+                  ? { ...row, title: payload.title || row.title, avatar: payload.avatar || row.avatar }
+                  : row
+              )
+            : list;
+        for (const list of LISTS) client.setQueryData<Conversation[]>(["conversations", list], patch);
+        return;
+      }
+      if (payload.event === "names" && payload.msgId) {
+        const patchName = (row: MessageItem) =>
+          row.msg_id === payload.msgId
+            ? {
+                ...row,
+                contact_name: payload.contactName || row.contact_name,
+                sender_name: payload.senderName || row.sender_name,
+              }
+            : row;
+        setLive((prev) => prev.map(patchName));
+        setOlder((prev) => prev.map(patchName));
+        client.setQueryData<Thread>(["messages", current], (old) =>
+          old ? { ...old, items: (old.items || []).map(patchName) } : old
+        );
+        return;
+      }
       if (payload.event === "media" && payload.msgId && payload.mediaUrl) {
         const patch = (row: MessageItem) =>
           row.msg_id === payload.msgId
@@ -222,6 +289,25 @@ function MessagesInner() {
       };
       for (const list of LISTS) client.setQueryData<Conversation[]>(["conversations", list], bump);
       if (!known) {
+        const target: Folder = resolved.startsWith("gh_") ? "official" : "chat";
+        client.setQueryData<Conversation[]>(["conversations", target], (old) => {
+          const rows = old || [];
+          if (rows.some((row) => row.peer === resolved)) return rows;
+          return [
+            {
+              peer: resolved,
+              title: item.contact_name || resolved,
+              text: item.text || "",
+              create_time: item.create_time || 0,
+              total: 1,
+              unread: isMine || resolved === current ? 0 : 1,
+              kind: resolved.endsWith("@chatroom") ? "group" : resolved.startsWith("gh_") ? "official" : "private",
+              sender_name: item.sender_name,
+              avatar: item.avatar,
+            },
+            ...rows,
+          ];
+        });
         if (refetchTimer.current) clearTimeout(refetchTimer.current);
         refetchTimer.current = setTimeout(() => client.invalidateQueries({ queryKey: ["conversations"] }), 800);
       }
@@ -295,7 +381,7 @@ function MessagesInner() {
   const login = status.data?.login;
   const total = unreadTotal.data?.total || 0;
   const stateText = login === "offline" ? "(未连接)" : status.data?.sync?.running ? "(收取中…)" : total > 0 ? `(${total > 99 ? "99+" : total})` : "";
-  const loadingList = folder === "chat" ? chats.isLoading : officials.isLoading;
+  const loadingList = folder === "chat" ? chats.isLoading && !chats.data : officials.isLoading && !officials.data;
   const title = current?.title || nav.name || peer;
 
   return (

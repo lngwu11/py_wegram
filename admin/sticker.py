@@ -66,8 +66,8 @@ def _image_ext(data: bytes) -> str:
 def _existing(media_path: str) -> str:
     if not media_path:
         return ""
-    full = os.path.realpath(os.path.join(config.ROOT, media_path))
-    root = os.path.realpath(os.path.join(config.ROOT, "chat_emojis"))
+    full = os.path.realpath(config.resolve_media_path(media_path))
+    root = os.path.realpath(config.runtime_path("chat_emojis"))
     if full != root and not full.startswith(root + os.sep):
         return ""
     return full if os.path.isfile(full) and os.path.getsize(full) > 0 else ""
@@ -124,7 +124,7 @@ async def ensure_sticker(msg_id: str) -> str:
             return ""
 
         md5 = str(emoji.get("md5") or msg_id)[:64]
-        save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_emojis"), row.get("create_time") or 0)
+        save_dir = dated_media_dir(config.runtime_path("chat_emojis"), row.get("create_time") or 0)
         os.makedirs(save_dir, exist_ok=True)
         path = os.path.join(save_dir, f"{md5}.{ext}")
         if not (os.path.isfile(path) and os.path.getsize(path) > 0):
@@ -132,7 +132,7 @@ async def ensure_sticker(msg_id: str) -> str:
             with open(tmp, "wb") as fh:
                 fh.write(data)
             os.replace(tmp, path)
-        rel = os.path.relpath(path, config.ROOT).replace("\\", "/")
+        rel = config.media_relpath(path)
         message_store.update_media(msg_id, rel)
         _failed.pop(msg_id, None)
         return path

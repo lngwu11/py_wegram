@@ -14,15 +14,18 @@ from loguru import logger
 
 import config
 
-CACHE_DIR = os.path.join(config.ROOT, "avatars")
 # 本地文件超过该天数则后台刷新，仍先返回旧文件
 REFRESH_DAYS = 14
 _locks: Dict[str, asyncio.Lock] = {}
 _inflight: Dict[str, asyncio.Task] = {}
 
 
+def cache_root() -> str:
+    return config.runtime_path("avatars")
+
+
 def ensure_dir() -> None:
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    os.makedirs(cache_root(), exist_ok=True)
 
 
 def public_url(wxid: str) -> str:
@@ -37,12 +40,12 @@ def _digest(wxid: str) -> str:
 
 def cache_path(wxid: str) -> str:
     ensure_dir()
-    return os.path.join(CACHE_DIR, _digest(wxid) + ".bin")
+    return os.path.join(cache_root(), _digest(wxid) + ".bin")
 
 
 def meta_path(wxid: str) -> str:
     ensure_dir()
-    return os.path.join(CACHE_DIR, _digest(wxid) + ".meta")
+    return os.path.join(cache_root(), _digest(wxid) + ".meta")
 
 
 def _read_meta(wxid: str) -> Tuple[str, str]:

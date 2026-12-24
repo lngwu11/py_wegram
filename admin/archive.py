@@ -145,7 +145,7 @@ async def _download_emoji(msg_id: str, content: dict, create_time=0) -> Optional
         return None
     url = unquote(url.replace("&amp;", "&").strip())
     md5 = (emoji.get("md5") or str(msg_id))[:64]
-    save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_emojis"), create_time)
+    save_dir = dated_media_dir(config.runtime_path("chat_emojis"), create_time)
     os.makedirs(save_dir, exist_ok=True)
     # 扩展名从 URL 猜，默认 gif
     ext = "gif"
@@ -177,13 +177,13 @@ async def _download_emoji(msg_id: str, content: dict, create_time=0) -> Optional
 async def _download_media(msg_id: str, kind: str, from_wxid: str, content: dict, create_time=0) -> None:
     try:
         if kind == "image":
-            save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_images"), create_time)
+            save_dir = dated_media_dir(config.runtime_path("chat_images"), create_time)
             result = await chunked_download(
                 "GET_IMAGE", msg_id, from_wxid, content, "img", "png", save_dir
             )
             ok, path = _as_path(result)
         elif kind == "video":
-            save_dir = dated_media_dir(os.path.join(config.ROOT, "chat_videos"), create_time)
+            save_dir = dated_media_dir(config.runtime_path("chat_videos"), create_time)
             result = await chunked_download(
                 "GET_VIDEO", msg_id, from_wxid, content, "videomsg", "mp4", save_dir,
                 max_bytes=config.cfg.media.max_video_bytes,
@@ -198,7 +198,7 @@ async def _download_media(msg_id: str, kind: str, from_wxid: str, content: dict,
         if not ok:
             logger.warning(f"媒体下载未成功 msg_id={msg_id} kind={kind}")
             return
-        rel = os.path.relpath(path, config.ROOT).replace("\\", "/")
+        rel = config.media_relpath(path)
         message_store.update_media(msg_id, rel)
         await hub.publish({
             "event": "media",

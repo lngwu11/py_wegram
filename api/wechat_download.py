@@ -7,6 +7,7 @@ from typing import Tuple
 
 from loguru import logger
 
+import config
 from api.wechat_api import wechat_api
 from config import WXID
 
@@ -40,7 +41,7 @@ async def get_image(msg_id: str, from_wxid: str, data_json, create_time=None) ->
         data_json=data_json,
         file_key="img",
         file_extension="png",
-        save_dir=dated_media_dir("chat_images", create_time),
+        save_dir=dated_media_dir(config.runtime_path("chat_images"), create_time),
     )
 
 
@@ -53,7 +54,7 @@ async def get_video(msg_id: str, from_wxid: str, data_json, create_time=None) ->
         data_json=data_json,
         file_key="videomsg",
         file_extension="mp4",
-        save_dir=dated_media_dir("chat_videos", create_time),
+        save_dir=dated_media_dir(config.runtime_path("chat_videos"), create_time),
         max_bytes=cfg.media.max_video_bytes,
     )
 
@@ -66,7 +67,7 @@ async def get_file(msg_id: str, from_wxid: str, data_json) -> Tuple[bool, str, s
         data_json=data_json,
         file_key="appmsg",
         file_extension="",
-        save_dir="chat_files"
+        save_dir=config.runtime_path("chat_files")
     )
 
 

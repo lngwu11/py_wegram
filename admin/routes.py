@@ -149,8 +149,9 @@ async def admin_status(_request):
     try:
         await contact_manager.load_contacts()
         me = contact_manager.wxid_to_contact.get(self_wxid) or {}
-        if not (me.get("avatarLink") or "").strip():
-            me = await contact_manager.ensure_self_profile() or me
+        if self_wxid and not (me.get("avatarLink") or "").strip():
+            from admin.profile_fill import schedule
+            schedule(self_wxid)
         self_avatar = _contact_avatar(self_wxid) if self_wxid else ""
     except Exception:
         self_avatar = ""
@@ -346,7 +347,8 @@ def _contact_avatar(wxid: str, chatroom_id: str = "") -> str:
 
 async def admin_conversations(request):
     from utils.contact_manager import is_placeholder_name
-    from utils.display_name import local_display_name, remember_display_name, resolve_display_name
+    from utils.display_name import fallback_name
+    from admin.profile_fill import schedule
 
     kind = request.query.get("kind") or "group"
     if kind not in ("group", "private", "official", "chat"):
@@ -354,51 +356,38 @@ async def admin_conversations(request):
     await contact_manager.load_contacts()
     rows = message_store.list_peers(kind, config.cfg.service.wxid)
     profiles = load_profiles()
-    # 占位名/缺头像主动补资料（含公众号 gh_、群头像），单次最多几个
-    refresh_budget = 8
+    missing = []
     for row in rows:
         peer = row["peer"]
         is_group = peer.endswith("@chatroom")
         row["kind"] = "group" if is_group else ("official" if peer.startswith("gh_") else "private")
+        contact = contact_manager.wxid_to_contact.get(peer) or {}
         if is_group:
             profile = profiles.get(peer) or {}
-            row["groupName"] = profile.get("group_name") or row.get("contact_name") or ""
+            row["groupName"] = profile.get("group_name") or row.get("contact_name") or contact.get("name") or ""
             row["customName"] = profile.get("custom_name") or ""
             row["title"] = row["customName"] or row["groupName"] or peer
         else:
-            contact = contact_manager.wxid_to_contact.get(peer) or {}
             title = (
-                local_display_name(peer, contact.get("name") or row.get("contact_name") or "")
+                contact.get("alias")
                 or contact.get("name")
+                or contact.get("nickname")
                 or row.get("contact_name")
-                or peer
+                or ""
             )
             if is_placeholder_name(title, peer):
-                from utils.display_name import fallback_name
-
-                title = fallback_name(peer) or title
+                title = fallback_name(peer) or title or peer
             row["title"] = title
             row["groupName"] = ""
             row["customName"] = ""
-            if not is_placeholder_name(title, peer) and is_placeholder_name(
-                contact.get("name") or row.get("contact_name") or "", peer
-            ):
-                await remember_display_name(peer, title)
 
         avatar = _contact_avatar(peer)
-        need = (not avatar) or (
-            not is_group and is_placeholder_name(row.get("title") or "", peer)
-        )
-        if refresh_budget > 0 and need:
-            if not is_group:
-                row["title"] = await resolve_display_name(
-                    peer, stored=row.get("title") or "", refresh=True
-                )
-            else:
-                await contact_manager.refresh_placeholder_contact(peer)
-            refresh_budget -= 1
-            avatar = _contact_avatar(peer)
         row["avatar"] = avatar
+        if (not avatar) or (not is_group and is_placeholder_name(row.get("title") or "", peer)):
+            missing.append(peer)
+    # 资料补齐放到后台，列表接口只读本地
+    for peer in missing[:24]:
+        schedule(peer)
     return _json(rows)
 
 
@@ -440,27 +429,23 @@ async def admin_group_members(request):
 
 
 async def _enrich_message_avatars(items: list, peer: str = "") -> list:
-    """补消息发送者头像：群成员缓存 → 缺则向 wechat861 拉一次写通讯录。"""
+    """只补本地已有头像；缺失资料交给后台任务。"""
+    from admin.profile_fill import schedule
+
     chatroom_id = peer if peer.endswith("@chatroom") else ""
     self_wxid = (config.cfg.service.wxid or config.WXID or "").strip()
     missing = []
     seen = set()
-    hint_dirty = False
 
-    # 本人不在好友列表：先保证本人头像可用
     if self_wxid:
         me = contact_manager.wxid_to_contact.get(self_wxid) or {}
         if not (me.get("avatarLink") or "").strip():
-            await contact_manager.ensure_self_profile()
+            schedule(self_wxid)
 
     for item in items:
         sender = item.get("sender_wxid") or ""
         remote = _resolve_avatar_remote(sender, chatroom_id)
         if remote:
-            # 群成员头像写进通讯录，方便 /admin/avatar 命中
-            name = item.get("sender_name") or ""
-            if contact_manager.apply_avatar_hint(sender, remote, name):
-                hint_dirty = True
             item["avatar"] = _contact_avatar(sender, chatroom_id)
             continue
         item["avatar"] = ""
@@ -468,24 +453,8 @@ async def _enrich_message_avatars(items: list, peer: str = "") -> list:
             seen.add(sender)
             missing.append(sender)
 
-    # 单页最多补几个，避免打开会话卡死（企微带上 chatroom 更容易出头像）
-    budget = 8
-    for wxid in missing[:budget]:
-        if self_wxid and wxid == self_wxid:
-            await contact_manager.ensure_self_profile(force=True)
-        else:
-            await contact_manager.refresh_placeholder_contact(wxid, chatroom=chatroom_id)
-    if hint_dirty:
-        try:
-            await contact_manager._save_contacts()
-        except Exception:
-            pass
-
-    for item in items:
-        if item.get("avatar"):
-            continue
-        sender = item.get("sender_wxid") or ""
-        item["avatar"] = _contact_avatar(sender, chatroom_id)
+    for wxid in missing[:16]:
+        schedule(wxid, chatroom_id)
     return items
 
 
@@ -500,37 +469,26 @@ async def admin_messages(request):
             before_time = 0
         before_id = (request.query.get("before_id") or "").strip()
         page = message_store.list_for_peer(peer, _size(request, default=40), before_time, before_id)
-        # 群会话且本地无成员头像时，先刷一次 GROUP_MEMBER（含 BigHeadImgUrl）
         if peer.endswith("@chatroom"):
+            from admin.profile_fill import schedule
             members = group_manager.get_all_members(peer)
             need_members = (not members) or any(not (m.get("avatar") or "") for m in members[:3])
             if need_members:
-                try:
-                    await group_manager.update_group_member(peer)
-                    # 把群成员头像灌进通讯录
-                    for m in group_manager.get_all_members(peer):
-                        contact_manager.apply_avatar_hint(
-                            m.get("username") or "",
-                            m.get("avatar") or "",
-                            m.get("displayname") or m.get("nickname") or "",
-                        )
-                    await contact_manager._save_contacts()
-                except Exception as e:
-                    from loguru import logger
-                    logger.warning(f"群成员头像同步跳过 peer={peer}: {e}")
+                schedule(peer)
         page["items"] = await _enrich_message_avatars(page.get("items") or [], peer)
         from utils.contact_manager import is_placeholder_name
-        from utils.display_name import local_display_name
 
         for item in page["items"]:
             sender = item.get("sender_wxid") or ""
-            if sender and is_placeholder_name(item.get("sender_name") or "", sender):
-                hit = local_display_name(sender, item.get("sender_name") or "")
-                if hit:
-                    item["sender_name"] = hit
+            contact = contact_manager.wxid_to_contact.get(sender) or {}
+            local_name = contact.get("alias") or contact.get("name") or contact.get("nickname") or ""
+            if sender and is_placeholder_name(item.get("sender_name") or "", sender) and local_name:
+                if not is_placeholder_name(local_name, sender):
+                    item["sender_name"] = local_name
             if peer and not peer.endswith("@chatroom") and is_placeholder_name(item.get("contact_name") or "", peer):
-                hit = local_display_name(peer, item.get("contact_name") or "")
-                if hit:
+                peer_contact = contact_manager.wxid_to_contact.get(peer) or {}
+                hit = peer_contact.get("alias") or peer_contact.get("name") or peer_contact.get("nickname") or ""
+                if hit and not is_placeholder_name(hit, peer):
                     item["contact_name"] = hit
         return _json({"peer": peer, **page})
     page = _page(request)
@@ -581,7 +539,7 @@ async def admin_plugin_update(request):
     if not item:
         return _json({"ok": False, "message": "插件不存在"}, status=404)
     if item["id"] == "ccy" and item["enabled"]:
-        caichengyu.init(os.path.join(config.ROOT, "chat_images"))
+        caichengyu.init(config.runtime_path("chat_images"))
     return _json(item)
 
 
@@ -959,12 +917,13 @@ async def admin_image(request):
 
 async def admin_media(request):
     rel = request.match_info["tail"].replace("\\", "/")
-    full = os.path.realpath(os.path.join(config.ROOT, rel))
+    full = os.path.realpath(config.resolve_media_path(rel))
     allowed = [
-        os.path.realpath(os.path.join(config.ROOT, "chat_images")),
-        os.path.realpath(os.path.join(config.ROOT, "chat_videos")),
-        os.path.realpath(os.path.join(config.ROOT, "chat_emojis")),
-        os.path.realpath(os.path.join(config.ROOT, "avatars")),
+        os.path.realpath(config.runtime_path("chat_images")),
+        os.path.realpath(config.runtime_path("chat_videos")),
+        os.path.realpath(config.runtime_path("chat_emojis")),
+        os.path.realpath(config.runtime_path("avatars")),
+        os.path.realpath(config.runtime_path("chat_files")),
     ]
     if not any(full == root or full.startswith(root + os.sep) for root in allowed):
         return _json({"ok": False, "message": "路径不允许"}, status=403)
