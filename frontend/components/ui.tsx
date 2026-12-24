@@ -66,9 +66,12 @@ export function Page({
   );
 }
 
+/** 各页卡片统一宽度：PC 居中，移动端贴边 */
+export const pageWidthCls = "mx-auto w-full max-w-5xl";
+
 /** 页面内容容器：PC 居中限宽，移动端贴边 */
 export function Body({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <div className={`mx-auto w-full max-w-3xl pb-6 md:px-6 md:py-5 ${className}`}>{children}</div>;
+  return <div className={`${pageWidthCls} pb-6 md:px-6 md:py-5 ${className}`}>{children}</div>;
 }
 
 export function CellGroup({ title, children, className = "" }: { title?: React.ReactNode; children: React.ReactNode; className?: string }) {

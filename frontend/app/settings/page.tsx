@@ -23,6 +23,7 @@ export default function SettingsPage() {
   const [baseurl, setBaseurl] = useState("");
   const [deviceId, setDeviceId] = useState("");
   const [ntfyUrl, setNtfyUrl] = useState("");
+  const [videoMb, setVideoMb] = useState("20");
   const active = currentAccount() || accounts.data?.current || "";
   const current = (accounts.data?.items || []).find((item) => item.id === active);
 
@@ -31,6 +32,7 @@ export default function SettingsPage() {
     setBaseurl(cfg.service?.baseurl || "");
     setDeviceId(cfg.service?.device_id || "");
     setNtfyUrl(cfg.ntfy_url || "");
+    setVideoMb(String(Math.round((cfg.media?.max_video_bytes || 0) / 1024 / 1024)));
   }, [cfg]);
 
   function switchAccount(id: string) {
@@ -57,7 +59,6 @@ export default function SettingsPage() {
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
     try {
       await api("/admin/api/config", {
         method: "PUT",
@@ -65,7 +66,7 @@ export default function SettingsPage() {
           baseurl: baseurl.trim(),
           device_id: deviceId.trim(),
           ntfy_url: ntfyUrl.trim(),
-          media: { max_video_bytes: Math.max(0, Number(form.get("mb")) || 0) * 1024 * 1024 },
+          media: { max_video_bytes: Math.max(0, Number(videoMb) || 0) * 1024 * 1024 },
         }),
       });
       toast.success(current?.wxid ? "已保存" : "已保存，扫码登录后会归到对应微信号");
@@ -82,7 +83,7 @@ export default function SettingsPage() {
       <Body>
         <section className="mt-2 space-y-3 bg-card p-4 md:mt-4 md:rounded-lg md:border md:border-line md:p-5">
           <h2 className="text-[15px] font-medium text-ink">登录位置</h2>
-          <p className="text-xs text-muted">扫码前还没有微信号。先登录管理台，配置协议地址、设备 ID 和推送地址，再扫码登录微信。</p>
+          <p className="text-xs text-muted">扫码前还没有微信号。先登录管理台，配置协议地址、设备 ID、推送地址和视频下载上限，再扫码登录微信。</p>
           <div className="space-y-2">
             {(accounts.data?.items || []).map((item) => (
               <button
@@ -110,7 +111,7 @@ export default function SettingsPage() {
           <form onSubmit={onSubmit} className="mt-2 space-y-4 bg-card p-4 md:mt-4 md:rounded-lg md:border md:border-line md:p-5">
             <h2 className="text-[15px] font-medium text-ink">{current?.wxid ? "当前微信号配置" : "扫码前配置"}</h2>
             <p className="text-xs text-muted">
-              {current?.wxid ? `当前微信号：${current.wxid}` : "还没有微信账号。下面这些项会先保存在待登录位置，扫码成功后再归到对应微信号。"}
+              {current?.wxid ? `当前微信号：${current.wxid}。猜成语和抢红包在插件页按这个微信号配置。` : "还没有微信账号。下面这些项会先保存在待登录位置，扫码成功后再归到对应微信号。猜成语和抢红包也按这个登录位置保存。"}
             </p>
             <label className="block text-xs text-muted">
               协议服务地址
@@ -126,7 +127,7 @@ export default function SettingsPage() {
             </label>
             <label className="block text-xs text-muted">
               视频下载上限（MB，0 不限制）
-              <input name="mb" inputMode="numeric" defaultValue={Math.round((cfg.media?.max_video_bytes || 0) / 1024 / 1024)} className={`${inputCls} mt-1`} />
+              <input value={videoMb} onChange={(e) => setVideoMb(e.target.value)} inputMode="numeric" className={`${inputCls} mt-1`} />
             </label>
             <div className="flex gap-2">
               <button className={btnPrimary}>保存</button>

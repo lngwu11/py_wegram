@@ -10,7 +10,7 @@ import { useDetailParam } from "@/lib/nav";
 import type { GroupRow } from "@/lib/types";
 import { Avatar } from "@/components/avatar";
 import { ContactsSwitch } from "@/components/contacts-switch";
-import { Cell, CellGroup, Empty, PageHeader, Pager, SearchBox, Sheet, btnPlain, btnPrimary, inputCls } from "@/components/ui";
+import { Cell, CellGroup, Empty, PageHeader, Pager, SearchBox, Sheet, btnPlain, btnPrimary, inputCls, pageWidthCls } from "@/components/ui";
 
 type Page<T> = { total: number; page: number; size: number; items: T[] };
 type Member = { displayname?: string; nickname?: string; username: string; avatar?: string };
@@ -186,7 +186,7 @@ function GroupDetail({ group, onBack }: { group: GroupRow; onBack: () => void })
     <>
       <PageHeader title={`${title}(${members.data?.total ?? group.count})`} onBack={onBack} backMobileOnly className="md:bg-chat" />
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="mx-auto w-full max-w-2xl md:py-6">
+        <div className={`${pageWidthCls} md:px-6 md:py-6`}>
           <div className="bg-card px-3 py-4 md:rounded-lg md:border md:border-line md:px-5">
             <div className="grid grid-cols-5 gap-x-2 gap-y-4 md:grid-cols-8">
               {shown.map((m) => {

@@ -26,6 +26,7 @@ import {
   btnPlain,
   btnPrimary,
   inputCls,
+  pageWidthCls,
 } from "@/components/ui";
 
 type Page = { total: number; items: Contact[] };
@@ -349,7 +350,7 @@ function ContactDetail({
     <>
       <PageHeader title="" onBack={onBack} backMobileOnly className="border-b-0 bg-card md:bg-chat" />
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="mx-auto w-full max-w-xl md:py-8">
+        <div className={`${pageWidthCls} md:px-6 md:py-8`}>
           <div className="flex items-start gap-4 bg-card px-6 pb-7 pt-3 md:rounded-lg md:border md:border-line md:pt-6">
             <Avatar src={item.avatar} label={name} size={64} />
             <div className="min-w-0 flex-1 pt-0.5">

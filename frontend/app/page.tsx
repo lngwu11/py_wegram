@@ -44,6 +44,18 @@ function phaseTone(phase: string) {
   return "text-muted";
 }
 
+function phaseLabel(login: string | null | undefined, recovering: boolean, phase: string, stepId: string) {
+  if (recovering) return "恢复中";
+  if (phase === "failed" || phase === "expired" || phase === "heartbeat_failed") return "需要处理";
+  if (ACTIVE_PHASES.has(phase) || phase === "need_code") {
+    const step = STEPS.find((item) => item.id === stepId);
+    return step ? step.label : "登录中";
+  }
+  if (login === "online" || phase === "online") return "已登录";
+  if (login === "offline") return "离线";
+  return "尚未确认";
+}
+
 function currentStepId(flow: LoginFlow) {
   if (flow.phase === "online") return "online";
   if (flow.phase === "opening_heartbeat" || flow.phase === "heartbeat_failed") return "heartbeat";
@@ -99,6 +111,7 @@ export default function OverviewPage() {
   const loginInfo = loginTone(status.data?.login, recovering);
   const activeStep = currentStepId(flow);
   const activeIdx = stepIndex(activeStep);
+  const stageText = phaseLabel(status.data?.login, recovering, phase, activeStep);
   const failed = phase === "failed" || phase === "expired" || phase === "heartbeat_failed";
   const viaQr = !!(flow.uuid || flow.scanStatus === 2 || flow.qrBase64);
 
@@ -160,8 +173,8 @@ export default function OverviewPage() {
   const data = status.data;
   return (
     <Page title="运行状态" backHref="/me/">
-      <Body className="md:max-w-5xl">
-        <div className="grid gap-2 md:mt-4 md:gap-4 lg:grid-cols-2">
+      <Body>
+        <div className="grid gap-2 md:mt-4 md:gap-4">
           <section className="bg-card p-4 md:rounded-lg md:border md:border-line">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
@@ -184,7 +197,7 @@ export default function OverviewPage() {
                 <span className={data?.queue ? "font-medium text-warn" : "text-pine"}>{data?.queue ?? "—"}</span>
               </Row>
               <Row label="登录阶段">
-                <span className={`font-medium ${phaseTone(phase)}`}>{hint}</span>
+                <span className={`font-medium ${phaseTone(phase)}`}>{stageText}</span>
               </Row>
               <Row label="自动心跳">
                 <div>

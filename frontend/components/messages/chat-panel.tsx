@@ -102,7 +102,7 @@ export function ChatPanel({ title, isGroup, readOnly, items, hasMore, selfWxid, 
             const item = items[row.index];
             const prev = items[row.index - 1];
             const showTime = !prev || (item.create_time || 0) - (prev.create_time || 0) > TIME_GAP;
-            const mine = !!selfWxid && item.sender_wxid === selfWxid;
+            const mine = !!selfWxid && (item.sender_wxid === selfWxid || item.from_wxid === selfWxid);
             const avatarSrc = mine && selfAvatar ? item.avatar || selfAvatar : item.avatar;
             const name = item.sender_name || item.sender_wxid || "?";
             return (

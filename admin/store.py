@@ -264,6 +264,13 @@ class MessageStore:
             )
             self.conn.commit()
 
+    @staticmethod
+    def _peer_messages_clause(peer: str) -> tuple:
+        """会话消息：群聊包含自己发出的消息（from 自己、to 群）。"""
+        if str(peer).endswith("@chatroom"):
+            return "(from_wxid = ? OR to_wxid = ?)", [peer, peer]
+        return "(from_wxid = ? OR to_wxid = ?) AND from_wxid NOT LIKE '%@chatroom'", [peer, peer]
+
     def _peer_filter_sql(self, kind: str, col: str = "peer") -> str:
         if kind == "group":
             return f"{col} LIKE '%@chatroom'"
@@ -474,12 +481,7 @@ class MessageStore:
         peer = (peer or "").strip()
         if not peer:
             return {"ok": False, "message": "缺少 peer"}
-        if peer.endswith("@chatroom"):
-            where = "from_wxid = ?"
-            args: list = [peer]
-        else:
-            where = "(from_wxid = ? OR to_wxid = ?) AND from_wxid NOT LIKE '%@chatroom'"
-            args = [peer, peer]
+        where, args = self._peer_messages_clause(peer)
         with self.lock:
             row = self.conn.execute(
                 f"""
@@ -524,12 +526,7 @@ class MessageStore:
 
     def list_for_peer(self, peer: str, limit: int = 80, before_time: int = 0, before_id: str = "") -> dict:
         limit = min(max(limit, 1), 200)
-        if str(peer).endswith("@chatroom"):
-            where = "from_wxid = ?"
-            args: list = [peer]
-        else:
-            where = "(from_wxid = ? OR to_wxid = ?) AND from_wxid NOT LIKE '%@chatroom'"
-            args = [peer, peer]
+        where, args = self._peer_messages_clause(peer)
         if before_time:
             if before_id:
                 where += " AND (create_time < ? OR (create_time = ? AND msg_id < ?))"

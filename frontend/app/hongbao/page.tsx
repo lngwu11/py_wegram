@@ -64,7 +64,7 @@ export default function HongbaoPage() {
 
   return (
     <Page title="红包记录" backHref="/discover/">
-      <Body className="md:max-w-4xl">
+      <Body>
         <div className="bg-[#fa5151] px-6 py-6 text-white md:mt-4 md:rounded-lg">
           <div className="text-sm opacity-80">今日抢到</div>
           <div className="mt-1 text-[32px] font-medium leading-none">

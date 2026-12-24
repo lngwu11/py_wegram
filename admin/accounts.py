@@ -77,6 +77,8 @@ class AccountRuntime:
         self.baseurl = spec.get("baseurl") or "http://127.0.0.1:8062/api"
         self.device_id = spec.get("device_id") or ""
         self.ntfy_url = spec.get("ntfy_url") or ""
+        raw_limit = spec.get("max_video_bytes")
+        self.max_video_bytes = config.DEFAULT_MAX_VIDEO_BYTES if raw_limit in (None, "") else max(0, int(raw_limit))
         self.data_dir = spec["data_dir"]
         self.runtime_root = spec["runtime_root"]
         self.instance_dir = spec.get("instance_dir") or spec["runtime_root"]
@@ -103,6 +105,7 @@ class AccountRuntime:
             "baseurl": self.baseurl,
             "deviceId": self.device_id,
             "ntfyUrl": self.ntfy_url,
+            "maxVideoBytes": self.max_video_bytes,
             "login": self.login_status,
             "pending": not bool(self.wxid),
         }
@@ -431,6 +434,7 @@ def _seed_settings(acc: AccountRuntime) -> dict:
         "baseurl": acc.baseurl or _get("BASE_URL", values, "http://127.0.0.1:8062/api"),
         "device_id": acc.device_id or "",
         "ntfy_url": acc.ntfy_url or "",
+        "max_video_bytes": str(_legacy_max_video_bytes()),
     }
     if not seeded["device_id"] and acc.wxid and acc.wxid == _safe_wxid(_get("WXID", values, "")):
         seeded["device_id"] = _get("DEVICE_ID", values, "")
@@ -450,6 +454,24 @@ def _account_has_history(acc: AccountRuntime) -> bool:
         return False
 
 
+def _legacy_max_video_bytes() -> int:
+    values = _values()
+    raw = _get("MAX_VIDEO_BYTES", values, "")
+    if not raw:
+        return config.DEFAULT_MAX_VIDEO_BYTES
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return config.DEFAULT_MAX_VIDEO_BYTES
+
+
+def _parse_max_video_bytes(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return config.DEFAULT_MAX_VIDEO_BYTES
+
+
 def _load_account_settings(acc: AccountRuntime) -> None:
     from admin import db
 
@@ -461,8 +483,16 @@ def _load_account_settings(acc: AccountRuntime) -> None:
     acc.baseurl = (stored.get("baseurl") or acc.baseurl or "").strip() or acc.baseurl
     acc.device_id = (stored.get("device_id") or acc.device_id or "").strip()
     acc.ntfy_url = (stored.get("ntfy_url") or "").strip()
+    missing = {}
     if acc.wxid and not stored.get("wxid"):
-        db.save_settings({"wxid": acc.wxid})
+        missing["wxid"] = acc.wxid
+    if "max_video_bytes" not in stored:
+        acc.max_video_bytes = _legacy_max_video_bytes()
+        missing["max_video_bytes"] = str(acc.max_video_bytes)
+    else:
+        acc.max_video_bytes = _parse_max_video_bytes(stored.get("max_video_bytes"))
+    if missing:
+        db.save_settings(missing)
 
 
 def persist_account_settings(
@@ -470,6 +500,7 @@ def persist_account_settings(
     baseurl: Optional[str] = None,
     device_id: Optional[str] = None,
     ntfy_url: Optional[str] = None,
+    max_video_bytes=None,
 ) -> dict:
     acc = current()
     updates = {}
@@ -482,6 +513,9 @@ def persist_account_settings(
     if ntfy_url is not None:
         acc.ntfy_url = (ntfy_url or "").strip()
         updates["ntfy_url"] = acc.ntfy_url
+    if max_video_bytes is not None:
+        acc.max_video_bytes = _parse_max_video_bytes(max_video_bytes)
+        updates["max_video_bytes"] = str(acc.max_video_bytes)
     if acc.wxid:
         updates["wxid"] = acc.wxid
     from admin import db

@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { listTime } from "@/lib/nav";
 import { Avatar } from "@/components/avatar";
 import { ContactsSwitch } from "@/components/contacts-switch";
-import { Empty, PageHeader, btnPrimary, inputCls } from "@/components/ui";
+import { Empty, PageHeader, btnPrimary, inputCls, pageWidthCls } from "@/components/ui";
 
 type RequestItem = {
   id: number;
@@ -82,7 +82,7 @@ export default function FriendsPage() {
       <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-paper md:bg-chat">
         <PageHeader title={<><span className="md:hidden">新的朋友</span><span className="hidden md:inline">添加朋友</span></>} backHref="/contacts/" className="md:bg-chat" />
         <div className="min-h-0 flex-1 overflow-auto">
-          <div className="mx-auto w-full max-w-xl md:py-8">
+          <div className={`${pageWidthCls} md:px-6 md:py-8`}>
             <AddFriend />
             <div className="md:hidden">
               <h2 className="px-4 pb-1.5 pt-4 text-[13px] text-muted">待处理申请</h2>

@@ -219,21 +219,25 @@ async def admin_get_config(_request):
     data["service"]["baseurl"] = acc.baseurl
     data["service"]["device_id"] = acc.device_id
     data["account"] = acc.public()
+    data["media"] = {"max_video_bytes": acc.max_video_bytes}
     return _json(data)
 
 
 async def admin_put_config(request):
     body = await request.json()
-    raw = config.load_raw_config()
-    if "media" in body:
-        raw["media"] = body["media"]
+    media = body.get("media") if isinstance(body.get("media"), dict) else {}
+    max_video_bytes = None
+    if "max_video_bytes" in body:
+        max_video_bytes = body.get("max_video_bytes")
+    elif "max_video_bytes" in media:
+        max_video_bytes = media.get("max_video_bytes")
     try:
         accounts.persist_account_settings(
             baseurl=body.get("baseurl") if "baseurl" in body else None,
             device_id=body.get("device_id") if "device_id" in body else None,
             ntfy_url=body.get("ntfy_url") if "ntfy_url" in body else None,
+            max_video_bytes=max_video_bytes,
         )
-        config.save_raw_config(raw)
     except Exception as e:
         return _json({"ok": False, "message": str(e)}, status=400)
     return _json({"ok": True})

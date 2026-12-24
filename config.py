@@ -19,18 +19,6 @@ class Service(BaseModel):
     device_id: str = ""
 
 
-class CaiChengYu(BaseModel):
-    enable: bool
-    saveimg_wxids: List[str]
-    img_time_range: List[str]
-    text_time_range: List[str]
-    weekdays: List[int]
-
-
-class QiangHongBao(BaseModel):
-    blacklist: List[str]
-
-
 class AdminAuth(BaseModel):
     username: str = ""
     password: str = ""
@@ -41,16 +29,16 @@ class MediaLimit(BaseModel):
     max_video_bytes: int = 20 * 1024 * 1024
 
 
+DEFAULT_MAX_VIDEO_BYTES = 20 * 1024 * 1024
+
+
 class Config(BaseModel):
     logfile: str
     loglevel: str
     ntfy_url: str
 
     service: Service
-    ccy: CaiChengYu
-    qhb: QiangHongBao = Field(default_factory=lambda: QiangHongBao(blacklist=[]))
     admin: AdminAuth = Field(default_factory=AdminAuth)
-    media: MediaLimit = Field(default_factory=MediaLimit)
 
 
 def app_dir() -> str:
@@ -121,13 +109,6 @@ _ENV_ORDER = [
     "DEVICE_ID",
     "WXIDS",
     "PENDING_ACCOUNTS",
-    "MAX_VIDEO_BYTES",
-    "CCY_ENABLE",
-    "CCY_SAVEIMG_WXIDS",
-    "CCY_IMG_TIME_RANGE",
-    "CCY_TEXT_TIME_RANGE",
-    "CCY_WEEKDAYS",
-    "QHB_BLACKLIST",
     "ADMIN_USERNAME",
     "ADMIN_PASSWORD",
     "ADMIN_TOKEN",
@@ -139,15 +120,6 @@ def _split_csv(value: str) -> List[str]:
 
 
 split_csv = _split_csv
-
-
-def _parse_bool(value: str, fallback: bool) -> bool:
-    text = (value or "").strip().lower()
-    if text in ("1", "true", "yes", "on"):
-        return True
-    if text in ("0", "false", "no", "off"):
-        return False
-    return fallback
 
 
 def parse_env_file(path: str) -> Dict[str, str]:
@@ -195,13 +167,6 @@ env_get = _env_get
 
 
 def _config_from_values(file_values: Dict[str, str]) -> Config:
-    weekdays_raw = _split_csv(_env_get("CCY_WEEKDAYS", file_values, "0,2,3,6"))
-    weekdays: List[int] = []
-    for item in weekdays_raw:
-        try:
-            weekdays.append(int(item))
-        except ValueError:
-            continue
     return Config(
         logfile=_env_get("LOG_FILE", file_values, "./logs/wegram.log"),
         loglevel=_env_get("LOG_LEVEL", file_values, "info"),
@@ -212,23 +177,10 @@ def _config_from_values(file_values: Dict[str, str]) -> Config:
             baseurl=_env_get("BASE_URL", file_values, "http://127.0.0.1:8062/api"),
             device_id=_env_get("DEVICE_ID", file_values, ""),
         ),
-        ccy=CaiChengYu(
-            enable=_parse_bool(_env_get("CCY_ENABLE", file_values, "false"), False),
-            saveimg_wxids=_split_csv(_env_get("CCY_SAVEIMG_WXIDS", file_values, "")),
-            img_time_range=_split_csv(_env_get("CCY_IMG_TIME_RANGE", file_values, "17:59:55,18:00:30"))
-            or ["17:59:55", "18:00:30"],
-            text_time_range=_split_csv(_env_get("CCY_TEXT_TIME_RANGE", file_values, "18:00:00,18:01:30"))
-            or ["18:00:00", "18:01:30"],
-            weekdays=weekdays or [0, 2, 3, 6],
-        ),
-        qhb=QiangHongBao(blacklist=_split_csv(_env_get("QHB_BLACKLIST", file_values, ""))),
         admin=AdminAuth(
             username=_env_get("ADMIN_USERNAME", file_values, ""),
             password=_env_get("ADMIN_PASSWORD", file_values, ""),
             token=_env_get("ADMIN_TOKEN", file_values, ""),
-        ),
-        media=MediaLimit(
-            max_video_bytes=int(_env_get("MAX_VIDEO_BYTES", file_values, str(20 * 1024 * 1024)) or str(20 * 1024 * 1024))
         ),
     )
 
@@ -310,6 +262,16 @@ def current_ntfy_url() -> str:
     return (_raw_cfg.ntfy_url if _raw_cfg is not None else "") or ""
 
 
+def current_max_video_bytes() -> int:
+    acc = _current_account()
+    if acc is not None:
+        try:
+            return max(0, int(acc.max_video_bytes))
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_VIDEO_BYTES
+    return DEFAULT_MAX_VIDEO_BYTES
+
+
 def runtime_path(*parts: str) -> str:
     return os.path.join(current_runtime_root(), *parts)
 
@@ -369,10 +331,7 @@ def _raw_from_config(current: Config) -> dict:
         "loglevel": current.loglevel,
         "ntfy_url": current.ntfy_url,
         "service": current.service.model_dump(),
-        "ccy": current.ccy.model_dump(),
-        "qhb": current.qhb.model_dump(),
         "admin": current.admin.model_dump(),
-        "media": current.media.model_dump(),
     }
 
 
@@ -391,23 +350,12 @@ def _quote_env(value: str) -> str:
 
 def _env_map_from_raw(raw: dict) -> Dict[str, str]:
     service = raw.get("service") or {}
-    ccy = raw.get("ccy") or {}
-    qhb = raw.get("qhb") or {}
     admin = raw.get("admin") or {}
-    media = raw.get("media") or {}
-    weekdays = ccy.get("weekdays") or []
     return {
         "LOG_FILE": str(raw.get("logfile") or "./logs/wegram.log"),
         "LOG_LEVEL": str(raw.get("loglevel") or "info"),
         "HTTP_PORT": str(service.get("port") or 8089),
         "BASE_URL": str(service.get("baseurl") or "http://127.0.0.1:8062/api"),
-        "MAX_VIDEO_BYTES": str(media.get("max_video_bytes") or 20 * 1024 * 1024),
-        "CCY_ENABLE": "true" if ccy.get("enable") else "false",
-        "CCY_SAVEIMG_WXIDS": ",".join(ccy.get("saveimg_wxids") or []),
-        "CCY_IMG_TIME_RANGE": ",".join(ccy.get("img_time_range") or []),
-        "CCY_TEXT_TIME_RANGE": ",".join(ccy.get("text_time_range") or []),
-        "CCY_WEEKDAYS": ",".join(str(x) for x in weekdays),
-        "QHB_BLACKLIST": ",".join(qhb.get("blacklist") or []),
         "ADMIN_USERNAME": str(admin.get("username") or ""),
         "ADMIN_PASSWORD": str(admin.get("password") or ""),
         "ADMIN_TOKEN": str(admin.get("token") or ""),
@@ -532,20 +480,12 @@ class _ConfigView:
         return _ServiceView()
 
     @property
-    def ccy(self):
-        return _raw_cfg.ccy
-
-    @property
-    def qhb(self):
-        return _raw_cfg.qhb
-
-    @property
     def admin(self):
         return _raw_cfg.admin
 
     @property
     def media(self):
-        return _raw_cfg.media
+        return MediaLimit(max_video_bytes=current_max_video_bytes())
 
     def model_dump(self) -> dict:
         data = _raw_cfg.model_dump()
