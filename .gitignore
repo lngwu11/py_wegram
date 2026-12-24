@@ -6,6 +6,7 @@ __pycache__
 config.yaml
 data/
 avatars/
+chat_emojis/
 *.imported
 build/
 dist/
