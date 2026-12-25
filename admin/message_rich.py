@@ -99,6 +99,28 @@ def _link_from_appmsg(appmsg: dict) -> Dict[str, Any]:
     }
 
 
+def _hongbao_from_appmsg(appmsg: dict, text: str = "") -> Dict[str, Any]:
+    pay = appmsg.get("wcpayinfo") if isinstance(appmsg.get("wcpayinfo"), dict) else {}
+    wishing = _text_field(pay.get("receivertitle") or pay.get("sendertitle") or appmsg.get("des"))
+    icon = _text_field(pay.get("iconurl") or appmsg.get("thumburl") or appmsg.get("ThumbUrl"))
+    native = _text_field(pay.get("nativeurl") or pay.get("url") or appmsg.get("url"))
+    send_id = _text_field(pay.get("paymsgid"))
+    if not send_id:
+        match = re.search(r"sendid=([^&\"'\s]+)", native or "", re.I)
+        send_id = match.group(1) if match else ""
+    status = _text_field(pay.get("receiverdes")) or "领取红包"
+    title = wishing or "恭喜发财，大吉大利"
+    return {
+        "kind": "hongbao",
+        "title": title,
+        "desc": status,
+        "thumb": icon,
+        "url": native,
+        "sendId": send_id,
+        "text": text or (f"[微信红包] {title}" if title else "[微信红包]"),
+    }
+
+
 def _readable_refer(ref: str) -> str:
     value = html.unescape(ref or "").strip()
     if ":\n" in value[:120]:
@@ -165,6 +187,8 @@ def _rich_from_dict(msg_type: Any, data: dict, text: str, media_url: str) -> Opt
         if app_type in ("5", "33", "36"):
             rich = _link_from_appmsg(appmsg)
             return rich
+        if app_type == "2001" or str(msg_type or "") == "2001":
+            return _hongbao_from_appmsg(appmsg, text)
     return None
 
 
@@ -232,6 +256,40 @@ def _rich_from_regex(msg_type: Any, raw_xml: str, text: str, media_url: str) -> 
             "text": _first_group(_TITLE_RE.search(raw)) or text or "[链接]",
         }
 
+    if app_type == "2001" or mt == "2001" or (
+        "<wcpayinfo" in raw.lower() and ("微信红包" in raw or "hongbao" in raw.lower())
+    ):
+        wishing = ""
+        for tag in ("receivertitle", "sendertitle"):
+            match = re.search(
+                rf"<{tag}(?:\s[^>]*)?>\s*(?:<!\[CDATA\[(.*?)\]\]>|(.*?))\s*</{tag}>",
+                raw,
+                re.I | re.S,
+            )
+            wishing = _first_group(match)
+            if wishing:
+                break
+        icon = _first_group(_THUMB_RE.search(raw))
+        if not icon:
+            icon_m = re.search(
+                r"<iconurl(?:\s[^>]*)?>\s*(?:<!\[CDATA\[(.*?)\]\]>|(.*?))\s*</iconurl>",
+                raw,
+                re.I | re.S,
+            )
+            icon = _first_group(icon_m)
+        native = _first_group(_URL_RE.search(raw))
+        send_m = re.search(r"sendid=([^&\"'\s]+)", raw, re.I)
+        title = wishing or "恭喜发财，大吉大利"
+        return {
+            "kind": "hongbao",
+            "title": title,
+            "desc": "领取红包",
+            "thumb": icon,
+            "url": native,
+            "sendId": send_m.group(1) if send_m else "",
+            "text": text or f"[微信红包] {title}",
+        }
+
     return None
 
 
@@ -245,17 +303,7 @@ def build_rich(msg_type: Any, raw_xml: str, text: str = "", media_url: str = "")
     if not rich:
         rich = _rich_from_regex(msg_type, raw_xml or "", text or "", media_url)
 
-    # 文本本身是 [敲打] 这类括号表情，且没有解析出图片时，标成 emoji 文案样式
-    # [图片]/[视频] 等是媒体占位，不能当成表情，否则页面只显示文字、无法点开大图
-    _MEDIA_PLACEHOLDERS = {"[图片]", "[视频]", "[文件]", "[语音]", "[动画表情]", "[表情]"}
-    if not rich:
-        t = (text or "").strip()
-        mt = str(msg_type or "")
-        if mt in ("3", "43", "34", "6") or t in _MEDIA_PLACEHOLDERS or (media_url and "/chat_images/" in media_url):
-            rich = None
-        elif re.fullmatch(r"\[[^\[\]\n]{1,16}\]", t):
-            rich = {"kind": "emoji", "url": "", "desc": t, "text": t, "mediaUrl": media_url}
-
+    # [捂脸] 这类内置表情走前端表情图，不能标成自定义表情，否则会去拉贴纸并退回文字
     if rich and media_url and rich.get("kind") == "emoji" and not rich.get("url"):
         rich["url"] = media_url
     return rich

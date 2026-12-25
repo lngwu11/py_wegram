@@ -52,7 +52,7 @@ def _as_path(result) -> Tuple[bool, str]:
         return False, ""
     ok = bool(result[0])
     path = result[1] if len(result) > 1 else ""
-    if ok and isinstance(path, str):
+    if ok and isinstance(path, str) and os.path.isfile(path) and os.path.getsize(path) > 0:
         return True, path
     return False, ""
 

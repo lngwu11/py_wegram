@@ -23,7 +23,7 @@ export function EmojiPicker({ onPick }: { onPick: (token: string) => void }) {
           <Tab key={item.id} on={group === item.id} onClick={() => setGroup(item.id)}>{item.label}</Tab>
         ))}
       </div>
-      <div className="grid max-h-44 grid-cols-8 gap-1 overflow-auto px-2 py-2 md:max-h-52 md:grid-cols-10">
+      <div className="grid max-h-44 grid-cols-[repeat(auto-fill,minmax(40px,1fr))] gap-0.5 overflow-auto px-1.5 py-1.5 md:max-h-52">
         {names.map((name) => (
           <button
             key={name}

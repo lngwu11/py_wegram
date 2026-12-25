@@ -587,8 +587,7 @@ class MessageStore:
             ).fetchone()
         return self._public_row(row) if row else None
 
-    @staticmethod
-    def _public_row(row: sqlite3.Row) -> dict:
+    def _public_row(self, row: sqlite3.Row) -> dict:
         item = dict(row)
         media = item.get("media_path") or ""
         item["mediaUrl"] = config.account_url("/admin/media/" + media.replace("\\", "/")) if media else ""
@@ -611,6 +610,10 @@ class MessageStore:
                     rich["url"] = local or config.account_url("/admin/media/sticker/" + str(item.get("msg_id") or ""))
                     if local:
                         rich["mediaUrl"] = local
+                if rich.get("kind") == "hongbao":
+                    send_id = str(rich.get("sendId") or "")
+                    if send_id and self.hongbao_status(send_id) == "ok":
+                        rich["desc"] = "已领取"
                 item["rich"] = rich
         except Exception:
             pass
@@ -673,6 +676,17 @@ class MessageStore:
             "size": size,
             "items": [self._hongbao_public(row) for row in rows],
         }
+
+    def hongbao_status(self, send_id: str) -> str:
+        send_id = (send_id or "").strip()
+        if not send_id:
+            return ""
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT status FROM hongbao WHERE send_id=? ORDER BY created_at DESC, id DESC LIMIT 1",
+                (send_id,),
+            ).fetchone()
+        return str(row["status"] or "") if row else ""
 
     def hongbao_stats(self) -> dict:
         import datetime

@@ -25,7 +25,6 @@ _ready = False
 _default_id = ""
 
 _MEDIA_NAMES = (
-    "logs",
     "avatars",
     "chat_images",
     "chat_videos",
@@ -123,7 +122,6 @@ def _dirs_for(account_id: str) -> dict:
     root = account_root(account_id)
     data_dir = os.path.join(root, "data")
     os.makedirs(data_dir, exist_ok=True)
-    os.makedirs(os.path.join(root, "logs"), exist_ok=True)
     return {
         "data_dir": data_dir,
         "runtime_root": root,
@@ -231,30 +229,65 @@ def _move_path(src: str, dest: str) -> None:
     shutil.move(src, dest)
 
 
-def _copy_logs(src_root: str, dest_root: str) -> None:
-    """进程日志可能正被占用，旧日志复制到账号目录。"""
-    dest_logs = os.path.join(dest_root, "logs")
-    os.makedirs(dest_logs, exist_ok=True)
+def _move_log_files(src_dir: str, dest_dir: str) -> None:
+    if not src_dir or not dest_dir:
+        return
+    if os.path.abspath(src_dir) == os.path.abspath(dest_dir):
+        return
+    if not os.path.isdir(src_dir):
+        return
+    os.makedirs(dest_dir, exist_ok=True)
+    for name in os.listdir(src_dir):
+        src = os.path.join(src_dir, name)
+        dest = os.path.join(dest_dir, name)
+        if not os.path.isfile(src) or os.path.exists(dest):
+            continue
+        try:
+            shutil.move(src, dest)
+        except OSError:
+            try:
+                shutil.copy2(src, dest)
+            except OSError as exc:
+                logger.warning(f"迁移日志失败 {src}: {exc}")
+    try:
+        if os.path.isdir(src_dir) and not os.listdir(src_dir):
+            os.rmdir(src_dir)
+    except OSError:
+        pass
+
+
+def migrate_account_logs(account_id: str, runtime_root: str = "") -> None:
+    """把账号目录里的旧日志迁到 LOG_FILE 所在目录/<账号>/。"""
+    dest = config.account_log_dir(account_id)
+    if runtime_root:
+        _move_log_files(os.path.join(runtime_root, "logs"), dest)
+
+
+def relocate_account_logs(old_id: str, new_id: str) -> None:
+    if not old_id or not new_id or old_id == new_id:
+        return
+    config.close_account_logs(old_id)
+    _move_log_files(config.account_log_dir(old_id), config.account_log_dir(new_id))
+
+
+def _copy_logs(src_root: str, dest_root: str, account_id: str = "") -> None:
+    """旧实例日志迁到配置日志目录下的账号子目录。进程日志目录本身不搬。"""
+    dest_logs = config.account_log_dir(account_id) if account_id else os.path.join(dest_root, "logs")
     src_logs = os.path.join(src_root, "logs")
-    if os.path.isdir(src_logs):
-        for name in os.listdir(src_logs):
-            src = os.path.join(src_logs, name)
-            dest = os.path.join(dest_logs, name)
-            if os.path.isfile(src) and not os.path.exists(dest):
-                try:
-                    shutil.copy2(src, dest)
-                except OSError as exc:
-                    logger.warning(f"复制日志失败 {src}: {exc}")
-    if os.path.isdir(src_root):
+    process_logs = os.path.abspath(config.log_root())
+    if os.path.isdir(src_logs) and os.path.abspath(src_logs) != process_logs:
+        _move_log_files(src_logs, dest_logs)
+    if os.path.isdir(src_root) and os.path.abspath(src_root) != os.path.abspath(config.ROOT):
+        os.makedirs(dest_logs, exist_ok=True)
         for name in os.listdir(src_root):
             if name.startswith("wegram") and name.endswith(".log"):
                 src = os.path.join(src_root, name)
                 dest = os.path.join(dest_logs, name)
                 if os.path.isfile(src) and not os.path.exists(dest):
                     try:
-                        shutil.copy2(src, dest)
+                        shutil.move(src, dest)
                     except OSError as exc:
-                        logger.warning(f"复制日志失败 {src}: {exc}")
+                        logger.warning(f"迁移日志失败 {src}: {exc}")
 
 
 def _move_legacy_tree(src_root: str, dest_root: str, legacy_db_dir: str) -> None:
@@ -264,10 +297,8 @@ def _move_legacy_tree(src_root: str, dest_root: str, legacy_db_dir: str) -> None
         os.rmdir(dest_data)
     _move_path(legacy_db_dir, dest_data)
     for name in _MEDIA_NAMES:
-        if name == "logs":
-            continue
         _move_path(os.path.join(src_root, name), os.path.join(dest_root, name))
-    _copy_logs(src_root, dest_root)
+    _copy_logs(src_root, dest_root, os.path.basename(dest_root))
 
 
 def _legacy_sources(values: dict) -> List[tuple]:
@@ -546,7 +577,9 @@ def ensure_ready() -> None:
         _default_id = _order[0]
         _ready = True
     for account_id in list(_order):
-        _open_objects(_accounts[account_id])
+        acc = _accounts[account_id]
+        migrate_account_logs(acc.wxid or acc.id, acc.runtime_root)
+        _open_objects(acc)
     recover_wxids_from_history()
     logger.info(
         "账号已加载: {}",
@@ -570,6 +603,7 @@ def reload_specs() -> None:
                 continue
             acc.wxid = spec.get("wxid") or acc.wxid
     for acc in created:
+        migrate_account_logs(acc.wxid or acc.id, acc.runtime_root)
         _open_objects(acc)
         logger.info(f"新增账号已加载 id={acc.id} root={acc.runtime_root}")
 
@@ -607,6 +641,16 @@ def current_optional() -> Optional[AccountRuntime]:
         return None
     account_id = _current.get() or _default_id
     return _accounts.get(account_id) or _accounts.get(_default_id)
+
+
+def bound_optional() -> Optional[AccountRuntime]:
+    """仅返回当前上下文明确绑定的账号，未绑定时不回落到默认账号。"""
+    if not _ready:
+        return None
+    account_id = _current.get()
+    if not account_id:
+        return None
+    return _accounts.get(account_id)
 
 
 def get(account_id: str) -> Optional[AccountRuntime]:
@@ -733,6 +777,8 @@ def _adopt_wxid(acc: AccountRuntime, wxid: str) -> None:
     acc.data_dir = dirs["data_dir"]
     acc.runtime_root = dirs["runtime_root"]
     acc.instance_dir = dirs["instance_dir"]
+    relocate_account_logs(old_id, wxid)
+    migrate_account_logs(wxid, acc.runtime_root)
     with _lock:
         _accounts.pop(old_id, None)
         _accounts[wxid] = acc
@@ -800,6 +846,7 @@ def add_account(baseurl: str = "") -> dict:
     with _lock:
         _accounts[account_id] = acc
         _order.append(account_id)
+    migrate_account_logs(acc.id, acc.runtime_root)
     _open_objects(acc)
     token = bind(account_id)
     try:

@@ -92,7 +92,7 @@ ROOT = app_dir()
 CONFIG_PATH = resolve_env_file()
 ENV_PATH = CONFIG_PATH
 # 账号数据按微信号保存在 accounts/<wxid>/。
-# 启动时会把旧布局迁到该目录。进程日志仍写在项目 logs/。
+# 启动时会把旧布局迁到该目录。日志写在 LOG_FILE 所在目录：进程日志在该目录，账号日志在该目录/<微信号>/。
 _DATA_DIR = os.path.join(ROOT, "data")
 _RUNTIME_ROOT = ROOT
 _INSTANCE_DIR = ""
@@ -315,14 +315,26 @@ def resolve_logfile(logfile: Optional[str] = None) -> str:
     return os.path.abspath(os.path.join(base, text))
 
 
+def log_root() -> str:
+    path = os.path.dirname(resolve_logfile())
+    return path or os.path.join(ROOT, "logs")
+
+
+def account_log_dir(account_id: str) -> str:
+    account_id = (account_id or "").strip()
+    root = log_root()
+    return os.path.join(root, account_id) if account_id else root
+
+
 def log_dir() -> str:
     acc = _current_account()
     if acc is not None:
-        path = os.path.join(acc.runtime_root, "logs")
+        path = account_log_dir(acc.wxid or acc.id)
         os.makedirs(path, exist_ok=True)
         return path
-    path = os.path.dirname(resolve_logfile())
-    return path or os.path.join(ROOT, "logs")
+    path = log_root()
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
 def _raw_from_config(current: Config) -> dict:
@@ -607,41 +619,76 @@ class Notifier:
 
 def _patch_account(record):
     account_id = ""
-    account_root = ""
     try:
-        from admin.accounts import current_optional
-        acc = current_optional()
+        from admin.accounts import bound_optional
+        acc = bound_optional()
         if acc is not None:
             account_id = acc.wxid or acc.id
-            account_root = acc.runtime_root
     except Exception:
         pass
     record["extra"].setdefault("account", "")
-    record["extra"].setdefault("account_root", "")
     record["extra"]["account"] = account_id
-    record["extra"]["account_root"] = account_root
+
+
+def _process_log_filter(record) -> bool:
+    return not (record["extra"].get("account") or "")
+
+
+_account_log_sink = None
 
 
 class _AccountLogSink:
     def __init__(self, level: str):
         self.level = level
         self._files = {}
+        self._lock = threading.Lock()
 
     def write(self, message):
         record = message.record
-        root = record["extra"].get("account_root") or ""
-        if not root:
+        account_id = record["extra"].get("account") or ""
+        if not account_id:
             return
         day = record["time"].strftime("%Y-%m-%d")
-        path = os.path.join(root, "logs", f"wegram.{day}.log")
-        key = path
-        fh = self._files.get(key)
-        if fh is None:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            fh = open(path, "a", encoding="utf-8")
-            self._files[key] = fh
-        fh.write(str(message))
-        fh.flush()
+        path = os.path.join(account_log_dir(account_id), f"wegram.{day}.log")
+        with self._lock:
+            fh = self._files.get(path)
+            if fh is None:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                fh = open(path, "a", encoding="utf-8")
+                self._files[path] = fh
+            fh.write(str(message))
+            fh.flush()
+
+    def close_account(self, account_id: str) -> None:
+        prefix = os.path.abspath(account_log_dir(account_id))
+        with self._lock:
+            for path in list(self._files):
+                if os.path.abspath(os.path.dirname(path)) != prefix:
+                    continue
+                try:
+                    self._files[path].close()
+                except OSError:
+                    pass
+                self._files.pop(path, None)
+
+    def close_all(self) -> None:
+        with self._lock:
+            for fh in self._files.values():
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+            self._files.clear()
+
+
+def close_account_logs(account_id: str = "") -> None:
+    sink = _account_log_sink
+    if sink is None:
+        return
+    if account_id:
+        sink.close_account(account_id)
+        return
+    sink.close_all()
 
 
 def init_logger(logfile=None, level=None, ntfy_url=None):
@@ -654,6 +701,9 @@ def init_logger(logfile=None, level=None, ntfy_url=None):
         os.makedirs(path, exist_ok=True)
     log_file_path = f"{path}/{name}.{{time:YYYY-MM-DD}}{suffix}" if path else f"{name}.{{time:YYYY-MM-DD}}{suffix}"
 
+    global _account_log_sink
+    if _account_log_sink is not None:
+        _account_log_sink.close_all()
     logger.remove()
     logger.configure(patcher=_patch_account)
     logger.add(
@@ -662,8 +712,17 @@ def init_logger(logfile=None, level=None, ntfy_url=None):
         enqueue=True,
         format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | {extra[account]} | <level>{message}</level>",
     )
-    logger.add(log_file_path, level=level, enqueue=True, rotation="00:00", retention="30 days", encoding="utf8")
-    logger.add(_AccountLogSink(level), level=level, enqueue=True)
+    logger.add(
+        log_file_path,
+        level=level,
+        enqueue=True,
+        rotation="00:00",
+        retention="30 days",
+        encoding="utf8",
+        filter=_process_log_filter,
+    )
+    _account_log_sink = _AccountLogSink(level)
+    logger.add(_account_log_sink, level=level, enqueue=True)
     logger.add(Notifier(ntfy_url), enqueue=True)
 
 

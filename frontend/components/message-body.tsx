@@ -17,6 +17,11 @@ function isChatPhoto(item: MessageItem) {
   return false;
 }
 
+function isStickerMessage(item: MessageItem) {
+  const mt = String(item.msg_type || "");
+  return mt === "47" || mt === "8";
+}
+
 function PreviewImage({
   src,
   fallbackSrc,
@@ -75,12 +80,12 @@ function EmojiBody({ rich, fallback, msgId }: { rich: MessageRich; fallback: str
 }
 
 function PhotoBody({ item }: { item: MessageItem }) {
-  const src = item.mediaUrl ? withAccount(item.mediaUrl) : "";
-  const fallback = item.msg_id ? withAccount(`/admin/media/image/${item.msg_id}`) : "";
+  const local = item.msg_id ? withAccount(`/admin/media/image/${item.msg_id}`) : "";
+  const media = item.mediaUrl ? withAccount(item.mediaUrl) : "";
   return (
     <PreviewImage
-      src={src || fallback}
-      fallbackSrc={src && fallback && src !== fallback ? fallback : ""}
+      src={local || media}
+      fallbackSrc={local && media && local !== media ? media : ""}
       alt="图片"
       className="max-h-52 max-w-[min(60vw,240px)] rounded-md"
       brokenText="[图片]"
@@ -120,6 +125,23 @@ function LinkCard({ rich }: { rich: MessageRich }) {
   );
 }
 
+function HongbaoCard({ rich }: { rich: MessageRich }) {
+  const title = rich.title || "恭喜发财，大吉大利";
+  const status = rich.desc || "领取红包";
+  return (
+    <div className="w-[240px] max-w-full overflow-hidden rounded-md bg-[#f6a54d] text-left text-white md:w-[260px]">
+      <div className="flex items-center gap-3 px-3 py-3">
+        <img src="/hongbao-icon.svg" alt="" width={44} height={44} className="h-11 w-11 shrink-0" draggable={false} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[16px] leading-snug">{title}</span>
+          <span className="mt-0.5 block text-[12px] leading-snug text-white/90">{status}</span>
+        </span>
+      </div>
+      <div className="border-t border-white/25 px-3 py-1.5 text-[11px] text-white/85">微信红包</div>
+    </div>
+  );
+}
+
 function QuoteBody({ rich, mine }: { rich: MessageRich; mine: boolean }) {
   const reply = (rich.text || "").trim();
   const author = (rich.author || "").trim();
@@ -144,8 +166,27 @@ function QuoteBody({ rich, mine }: { rich: MessageRich; mine: boolean }) {
 export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }) {
   const rich = item.rich;
   const photo = isChatPhoto(item);
+  const text = item.text || "";
+  const builtinEmoji = !!text && emojiOnly(text);
 
-  if (!photo && rich?.kind === "emoji") return <EmojiBody rich={rich} fallback={item.text} msgId={item.msg_id} />;
+  if (!photo && (isStickerMessage(item) || (rich?.kind === "emoji" && !builtinEmoji))) {
+    return <EmojiBody rich={rich || { kind: "emoji", text, desc: text }} fallback={text} msgId={item.msg_id} />;
+  }
+  if (rich?.kind === "hongbao" || text.startsWith("[微信红包]")) {
+    return (
+      <HongbaoCard
+        rich={
+          rich?.kind === "hongbao"
+            ? rich
+            : {
+                kind: "hongbao",
+                title: text.replace(/^\[微信红包\]\s*/, "") || "恭喜发财，大吉大利",
+                desc: "领取红包",
+              }
+        }
+      />
+    );
+  }
   if (rich?.kind === "link") return <LinkCard rich={rich} />;
   if (rich?.kind === "quote") return <QuoteBody rich={rich} mine={mine} />;
 
@@ -153,8 +194,7 @@ export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }
     photo ||
     (!!item.mediaUrl &&
       (/\.(png|jpg|jpeg|gif|webp)(\?|$)/i.test(item.mediaUrl) || item.mediaUrl.includes("/chat_images/")));
-  const text = item.text || "";
-  const plainEmoji = !!text && emojiOnly(text) && !item.mediaUrl && !photo;
+  const plainEmoji = builtinEmoji && !item.mediaUrl && !photo;
   return (
     <span className={`flex max-w-full flex-col gap-1.5 ${mine ? "items-end" : "items-start"}`}>
       {text && !photo ? (

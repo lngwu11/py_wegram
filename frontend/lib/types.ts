@@ -58,7 +58,7 @@ export type StatusPayload = {
 };
 
 export type MessageRich = {
-  kind: "emoji" | "link" | "quote" | string;
+  kind: "emoji" | "link" | "quote" | "hongbao" | string;
   text?: string;
   desc?: string;
   url?: string;
@@ -68,6 +68,7 @@ export type MessageRich = {
   thumb?: string;
   author?: string;
   ref?: string;
+  sendId?: string;
 };
 
 export type MessageItem = {
