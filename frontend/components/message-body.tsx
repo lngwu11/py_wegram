@@ -17,9 +17,84 @@ function isChatPhoto(item: MessageItem) {
   return false;
 }
 
+function isChatVideo(item: MessageItem) {
+  if (item.rich?.kind === "video") return true;
+  if (String(item.msg_type || "") === "43") return true;
+  return (item.text || "").trim() === "[视频]";
+}
+
+function formatDuration(seconds?: number) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
 function isStickerMessage(item: MessageItem) {
   const mt = String(item.msg_type || "");
   return mt === "47" || mt === "8";
+}
+
+const SYSTEM_TYPES = new Set([
+  "10000",
+  "10002",
+  "sysmsgtemplate",
+  "pat",
+  "revokemsg",
+  "secmsg",
+  "ilinkvoip",
+  "voipmt",
+  "mmchatroomtopmsg",
+  "roomtoolstips",
+]);
+
+export function isSystemNotice(item: MessageItem) {
+  if (item.rich?.kind === "system") return true;
+  return SYSTEM_TYPES.has(String(item.msg_type || ""));
+}
+
+function systemParts(text: string, names: string[]) {
+  const unique = [...new Set(names.filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!unique.length) return [{ text, link: false }];
+  const parts: { text: string; link: boolean }[] = [];
+  let rest = text;
+  while (rest) {
+    let hit = -1;
+    let name = "";
+    for (const item of unique) {
+      const index = rest.indexOf(item);
+      if (index >= 0 && (hit < 0 || index < hit || (index === hit && item.length > name.length))) {
+        hit = index;
+        name = item;
+      }
+    }
+    if (hit < 0) {
+      parts.push({ text: rest, link: false });
+      break;
+    }
+    if (hit > 0) parts.push({ text: rest.slice(0, hit), link: false });
+    parts.push({ text: name, link: true });
+    rest = rest.slice(hit + name.length);
+  }
+  return parts;
+}
+
+export function SystemNotice({ item }: { item: MessageItem }) {
+  const text = (item.rich?.text || item.text || "").trim();
+  const names = (item.rich?.links || []).map((link) => link.name);
+  return (
+    <div className="px-6 text-center text-[12px] leading-5 text-[#b2b2b2]">
+      {systemParts(text, names).map((part, index) =>
+        part.link ? (
+          <span key={index} className="text-[#576b95]">
+            {part.text}
+          </span>
+        ) : (
+          <span key={index}>{part.text}</span>
+        )
+      )}
+    </div>
+  );
 }
 
 function PreviewImage({
@@ -90,6 +165,54 @@ function PhotoBody({ item }: { item: MessageItem }) {
       className="max-h-52 max-w-[min(60vw,240px)] rounded-md"
       brokenText="[图片]"
     />
+  );
+}
+
+function VideoCover({ item }: { item: MessageItem }) {
+  const rich = item.rich;
+  const src = withAccount(rich?.thumb || (item.msg_id ? `/admin/media/video-thumb/${item.msg_id}` : ""));
+  const width = Number(rich?.width) || 0;
+  const height = Number(rich?.height) || 0;
+  const portrait = height > width && width > 0;
+  const [broken, setBroken] = useState(!src);
+  const [preview, setPreview] = useState(false);
+  const frame = portrait
+    ? "h-[220px] w-[124px] md:h-[248px] md:w-[140px]"
+    : "h-[140px] w-[220px] md:h-[156px] md:w-[248px]";
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`relative overflow-hidden rounded-md bg-[#2c2c2c] ${frame}`}
+        onClick={() => {
+          if (!broken && src) setPreview(true);
+        }}
+        aria-label="视频封面"
+      >
+        {!broken && src ? (
+          <img
+            src={src}
+            alt="视频封面"
+            className="h-full w-full object-cover"
+            loading="lazy"
+            draggable={false}
+            onError={() => setBroken(true)}
+          />
+        ) : null}
+        <span className="pointer-events-none absolute inset-0 grid place-items-center">
+          <span className="grid h-11 w-11 place-items-center rounded-full bg-black/35">
+            <span className="ml-0.5 h-0 w-0 border-y-[8px] border-l-[13px] border-y-transparent border-l-white" />
+          </span>
+        </span>
+        {rich?.duration ? (
+          <span className="pointer-events-none absolute bottom-1.5 right-2 text-[12px] leading-none text-white drop-shadow">
+            {formatDuration(rich.duration)}
+          </span>
+        ) : null}
+      </button>
+      {preview && src ? <ImageViewer src={src} alt="视频封面" onClose={() => setPreview(false)} /> : null}
+    </>
   );
 }
 
@@ -189,6 +312,7 @@ export function MessageBody({ item, mine }: { item: MessageItem; mine: boolean }
   }
   if (rich?.kind === "link") return <LinkCard rich={rich} />;
   if (rich?.kind === "quote") return <QuoteBody rich={rich} mine={mine} />;
+  if (isChatVideo(item)) return <VideoCover item={item} />;
 
   const isImage =
     photo ||

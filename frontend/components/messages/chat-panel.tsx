@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Smile } from "lucide-react";
 import { Avatar } from "@/components/avatar";
 import { EmojiPicker } from "@/components/emoji-picker";
-import { MessageBody } from "@/components/message-body";
+import { MessageBody, SystemNotice, isSystemNotice } from "@/components/message-body";
 import { PageHeader } from "@/components/ui";
 import { chatTime, isMobileNow, useIsMobile } from "@/lib/nav";
 import type { MessageItem } from "@/lib/types";
@@ -105,12 +105,13 @@ export function ChatPanel({ title, isGroup, readOnly, items, hasMore, selfWxid, 
             const mine = !!selfWxid && (item.sender_wxid === selfWxid || item.from_wxid === selfWxid);
             const avatarSrc = mine && selfAvatar ? item.avatar || selfAvatar : item.avatar;
             const name = item.sender_name || item.sender_wxid || "?";
+            const system = isSystemNotice(item);
             return (
               <article
                 key={row.key}
                 ref={virtual.measureElement}
                 data-index={row.index}
-                className="absolute left-0 top-0 w-full px-3 pb-3 md:px-6"
+                className={`absolute left-0 top-0 w-full px-3 md:px-6 ${system ? "pb-2" : "pb-3"}`}
                 style={{ transform: `translateY(${row.start}px)` }}
               >
                 {showTime ? (
@@ -118,13 +119,17 @@ export function ChatPanel({ title, isGroup, readOnly, items, hasMore, selfWxid, 
                 ) : (
                   <div className="h-1" />
                 )}
-                <div className={`flex gap-2.5 ${mine ? "flex-row-reverse" : ""}`}>
-                  <Avatar src={avatarSrc} label={mine ? "我" : name} size={mobile ? 40 : 36} />
-                  <div className={`flex min-w-0 max-w-[72%] flex-col md:max-w-[60%] ${mine ? "items-end" : "items-start"}`}>
-                    {isGroup && !mine && <div className="mb-1 max-w-full truncate text-xs text-[#9b9b9b]">{name}</div>}
-                    <MessageBody item={item} mine={mine} />
+                {system ? (
+                  <SystemNotice item={item} />
+                ) : (
+                  <div className={`flex gap-2.5 ${mine ? "flex-row-reverse" : ""}`}>
+                    <Avatar src={avatarSrc} label={mine ? "我" : name} size={mobile ? 40 : 36} />
+                    <div className={`flex min-w-0 max-w-[72%] flex-col md:max-w-[60%] ${mine ? "items-end" : "items-start"}`}>
+                      {isGroup && !mine && <div className="mb-1 max-w-full truncate text-xs text-[#9b9b9b]">{name}</div>}
+                      <MessageBody item={item} mine={mine} />
+                    </div>
                   </div>
-                </div>
+                )}
               </article>
             );
           })}

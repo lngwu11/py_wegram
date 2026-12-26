@@ -28,7 +28,7 @@ export default function PluginsPage() {
   return (
     <Page title="插件" backHref="/discover/">
       <Body>
-        <p className="px-4 pt-3 text-xs text-muted md:px-0">猜成语和抢红包按当前登录位置保存，扫码成功后归到对应微信号。</p>
+        <p className="px-4 pt-3 text-xs text-muted md:px-0">猜成语和抢红包按当前登录位置保存，扫码成功后归到对应微信号。关闭接收消息后，插件仍会处理回调。</p>
         {(query.data || []).map((item) => (
           <PluginCard key={item.id} item={item} onSave={save} />
         ))}

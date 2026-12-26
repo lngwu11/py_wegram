@@ -100,6 +100,7 @@ export default function OverviewPage() {
     queryKey: ["heartbeat"],
     queryFn: () => api<{ lastHeartbeat: string }>("/admin/api/heartbeat-log"),
     refetchInterval: 15000,
+    enabled: !!status.data?.wxid,
   });
   const flow = status.data?.flow || {};
   const phase = flow.phase || "idle";
@@ -108,6 +109,7 @@ export default function OverviewPage() {
   const recovering = !!status.data?.guard?.recovering;
   const lastBeat = beat.data?.lastHeartbeat || status.data?.lastHeartbeat || "";
   const beatInfo = beatTone(lastBeat);
+  const heartbeatOk = beatInfo.text === "运行中";
   const loginInfo = loginTone(status.data?.login, recovering);
   const activeStep = currentStepId(flow);
   const activeIdx = stepIndex(activeStep);
@@ -208,6 +210,11 @@ export default function OverviewPage() {
               <Row label="自动恢复">
                 <span className={recovering ? "font-medium text-warn" : "text-muted"}>{recovering ? "进行中，正在处理掉线恢复" : "空闲"}</span>
               </Row>
+              <Row label="消息收录">
+                <span className={data?.receiveMessages === false ? "font-medium text-warn" : "text-pine"}>
+                  {data?.receiveMessages === false ? "已关闭，仅插件处理回调" : "开启"}
+                </span>
+              </Row>
               <Row label="资料同步">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className={syncing ? "font-medium text-warn" : data?.sync?.lastTs ? "text-ink" : "text-muted"}>
@@ -271,7 +278,8 @@ export default function OverviewPage() {
             <input id="device-id" defaultValue={data?.deviceId || ""} className={`${inputCls} mb-3`} placeholder="与首次扫码设备一致" />
             <div className="flex flex-wrap gap-2">
               <button
-                className={btnPrimary}
+                className={`${btnPrimary} disabled:cursor-not-allowed disabled:opacity-50`}
+                disabled={!data?.wxid || ACTIVE_PHASES.has(phase) || heartbeatOk}
                 onClick={() =>
                   act(async () => {
                     const next = await run("/admin/api/heartbeat");
@@ -283,7 +291,8 @@ export default function OverviewPage() {
                 开启心跳
               </button>
               <button
-                className={btnPlain}
+                className={`${btnPlain} disabled:cursor-not-allowed disabled:opacity-50`}
+                disabled={heartbeatOk}
                 onClick={() =>
                   act(async () => {
                     const deviceId = (document.getElementById("device-id") as HTMLInputElement).value.trim();

@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import threading
+import time
 from collections import Counter
 from typing import Dict, List, Optional
 
@@ -17,6 +18,7 @@ import config
 
 _WXID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _PENDING_RE = re.compile(r"^_pending(?:_[0-9]+)?$")
+_REMOVED_MARK = ".removed"
 _current: contextvars.ContextVar[str] = contextvars.ContextVar("wegram_account", default="")
 _lock = threading.RLock()
 _accounts: Dict[str, "AccountRuntime"] = {}
@@ -78,6 +80,7 @@ class AccountRuntime:
         self.ntfy_url = spec.get("ntfy_url") or ""
         raw_limit = spec.get("max_video_bytes")
         self.max_video_bytes = config.DEFAULT_MAX_VIDEO_BYTES if raw_limit in (None, "") else max(0, int(raw_limit))
+        self.receive_messages = True
         self.data_dir = spec["data_dir"]
         self.runtime_root = spec["runtime_root"]
         self.instance_dir = spec.get("instance_dir") or spec["runtime_root"]
@@ -105,6 +108,7 @@ class AccountRuntime:
             "deviceId": self.device_id,
             "ntfyUrl": self.ntfy_url,
             "maxVideoBytes": self.max_video_bytes,
+            "receiveMessages": bool(self.receive_messages),
             "login": self.login_status,
             "pending": not bool(self.wxid),
         }
@@ -385,12 +389,32 @@ def _account_meta(account_id: str, values: dict, primary: bool) -> dict:
     return {"wxid": wxid, "baseurl": base, "device_id": device, "ntfy_url": ntfy}
 
 
+def _removed_mark_path(account_id: str) -> str:
+    return os.path.join(account_root(account_id), _REMOVED_MARK)
+
+
+def _is_removed(account_id: str) -> bool:
+    return bool(account_id) and os.path.isfile(_removed_mark_path(account_id))
+
+
+def _mark_removed(account_id: str) -> None:
+    os.makedirs(account_root(account_id), exist_ok=True)
+    with open(_removed_mark_path(account_id), "w", encoding="utf-8") as file:
+        file.write(str(int(time.time())))
+
+
+def _clear_removed(account_id: str) -> None:
+    path = _removed_mark_path(account_id)
+    if os.path.isfile(path):
+        os.remove(path)
+
+
 def parse_specs(values: Optional[dict] = None) -> List[dict]:
     values = values if values is not None else _values()
     ids: List[str] = []
 
     def add(account_id: str) -> None:
-        if account_id and account_id not in ids:
+        if account_id and account_id not in ids and not _is_removed(account_id):
             ids.append(account_id)
 
     primary = _safe_wxid(_get("WXID", values, ""))
@@ -466,6 +490,7 @@ def _seed_settings(acc: AccountRuntime) -> dict:
         "device_id": acc.device_id or "",
         "ntfy_url": acc.ntfy_url or "",
         "max_video_bytes": str(_legacy_max_video_bytes()),
+        "receive_messages": "1",
     }
     if not seeded["device_id"] and acc.wxid and acc.wxid == _safe_wxid(_get("WXID", values, "")):
         seeded["device_id"] = _get("DEVICE_ID", values, "")
@@ -503,6 +528,19 @@ def _parse_max_video_bytes(value) -> int:
         return config.DEFAULT_MAX_VIDEO_BYTES
 
 
+def _parse_bool(value, fallback: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value or "").strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return fallback
+
+
 def _load_account_settings(acc: AccountRuntime) -> None:
     from admin import db
 
@@ -522,6 +560,11 @@ def _load_account_settings(acc: AccountRuntime) -> None:
         missing["max_video_bytes"] = str(acc.max_video_bytes)
     else:
         acc.max_video_bytes = _parse_max_video_bytes(stored.get("max_video_bytes"))
+    if "receive_messages" not in stored:
+        acc.receive_messages = True
+        missing["receive_messages"] = "1"
+    else:
+        acc.receive_messages = _parse_bool(stored.get("receive_messages"), True)
     if missing:
         db.save_settings(missing)
 
@@ -532,6 +575,7 @@ def persist_account_settings(
     device_id: Optional[str] = None,
     ntfy_url: Optional[str] = None,
     max_video_bytes=None,
+    receive_messages=None,
 ) -> dict:
     acc = current()
     updates = {}
@@ -547,6 +591,9 @@ def persist_account_settings(
     if max_video_bytes is not None:
         acc.max_video_bytes = _parse_max_video_bytes(max_video_bytes)
         updates["max_video_bytes"] = str(acc.max_video_bytes)
+    if receive_messages is not None:
+        acc.receive_messages = _parse_bool(receive_messages, True)
+        updates["receive_messages"] = "1" if acc.receive_messages else "0"
     if acc.wxid:
         updates["wxid"] = acc.wxid
     from admin import db
@@ -634,6 +681,14 @@ def current_id() -> str:
 def current() -> AccountRuntime:
     ensure_ready()
     return _accounts[current_id()]
+
+
+def receive_messages_enabled() -> bool:
+    """当前账号是否收录消息。关闭后仍接收回调，只跑已开启的插件。"""
+    acc = current_optional()
+    if acc is None:
+        return True
+    return bool(getattr(acc, "receive_messages", True))
 
 
 def current_optional() -> Optional[AccountRuntime]:
@@ -760,7 +815,8 @@ def _adopt_wxid(acc: AccountRuntime, wxid: str) -> None:
     if os.path.abspath(src) != os.path.abspath(dest):
         os.makedirs(accounts_root(), exist_ok=True)
         if _has_db(dest):
-            # 这个微信号以前登录过，继续用原来的目录
+            # 这个微信号以前登录过，继续用原来的目录和配置
+            _clear_removed(wxid)
             if os.path.isdir(src) and _PENDING_RE.match(acc.id):
                 shutil.rmtree(src, ignore_errors=True)
         else:
@@ -854,3 +910,113 @@ def add_account(baseurl: str = "") -> dict:
     finally:
         reset(token)
     return acc.public()
+
+
+def _sync_env_account_list() -> None:
+    """账号清单以当前启用的登录位置为准，已移除账号不写回 .env。"""
+    values = _values()
+    remaining = all_accounts()
+    remaining_wxids = [acc.wxid for acc in remaining if acc.wxid]
+    remaining_pending = [acc.id for acc in remaining if not acc.wxid and _PENDING_RE.match(acc.id)]
+    primary = remaining_wxids[0] if remaining_wxids else ""
+    updates = {
+        "WXID": primary,
+        "WXIDS": ",".join(wxid for wxid in remaining_wxids if wxid != primary),
+        "PENDING_ACCOUNTS": ",".join(remaining_pending),
+    }
+    current_map = {
+        "WXID": _get("WXID", values, ""),
+        "WXIDS": _get("WXIDS", values, ""),
+        "PENDING_ACCOUNTS": _get("PENDING_ACCOUNTS", values, ""),
+    }
+    changed = {key: value for key, value in updates.items() if (current_map.get(key) or "") != value}
+    if changed:
+        config.update_env_keys(changed)
+
+
+def list_detached() -> list:
+    """已从管理台移除、但本地记录仍保留的登录位置。"""
+    ensure_ready()
+    found = []
+    if not os.path.isdir(accounts_root()):
+        return found
+    for name in sorted(os.listdir(accounts_root())):
+        if name in _accounts or not _is_removed(name):
+            continue
+        if not (_safe_wxid(name) or _PENDING_RE.match(name)):
+            continue
+        found.append({
+            "id": name,
+            "wxid": name if _safe_wxid(name) else "",
+            "pending": bool(_PENDING_RE.match(name)),
+        })
+    return found
+
+
+def restore_account(account_id: str) -> dict:
+    """把已移除的登录位置重新加回管理台，沿用原来的记录和配置。"""
+    ensure_ready()
+    account_id = (account_id or "").strip()
+    if not account_id or not (_safe_wxid(account_id) or _PENDING_RE.match(account_id)):
+        raise ValueError("账号不存在")
+    if account_id in _accounts:
+        _clear_removed(account_id)
+        return get(account_id).public()
+    if not os.path.isdir(account_root(account_id)):
+        raise ValueError("没有可复用的本地记录")
+    _clear_removed(account_id)
+    spec = {"id": account_id, **_account_meta(account_id, _values(), primary=False), **_dirs_for(account_id)}
+    acc = AccountRuntime(spec)
+    with _lock:
+        _accounts[account_id] = acc
+        if account_id not in _order:
+            _order.append(account_id)
+    migrate_account_logs(acc.wxid or acc.id, acc.runtime_root)
+    _open_objects(acc)
+    _sync_env_account_list()
+    logger.info(f"已恢复账号 {account_id}")
+    return acc.public()
+
+
+def remove_account(account_id: str) -> dict:
+    """从管理台移除登录位置，保留本地记录和配置以便下次复用。"""
+    global _default_id
+    ensure_ready()
+    account_id = (account_id or "").strip()
+    acc = _accounts.get(account_id)
+    if acc is None:
+        raise ValueError("账号不存在")
+
+    log_ids = [item for item in (acc.wxid, acc.id) if item]
+    for log_id in dict.fromkeys(log_ids):
+        config.close_account_logs(log_id)
+    _close_objects(acc)
+    try:
+        _mark_removed(account_id)
+    except Exception:
+        _open_objects(acc)
+        raise
+
+    with _lock:
+        _accounts.pop(account_id, None)
+        _order[:] = [item for item in _order if item != account_id]
+        if _order:
+            if _default_id == account_id or _default_id not in _accounts:
+                _default_id = _order[0]
+        else:
+            _default_id = ""
+
+    if not _order:
+        add_account()
+
+    if _current.get() == account_id:
+        _current.set(_default_id)
+
+    _sync_env_account_list()
+    logger.info(f"已移除账号 {account_id}，本地记录已保留")
+    return {
+        "removed": account_id,
+        "current": default_id(),
+        "items": [item.public() for item in all_accounts()],
+        "detached": list_detached(),
+    }

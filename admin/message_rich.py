@@ -1,4 +1,4 @@
-"""从 raw_xml 解析消息富展示结构（表情 / 链接卡片 / 引用）。"""
+"""从 raw_xml 解析消息富展示结构（表情 / 链接卡片 / 引用 / 系统提示）。"""
 
 from __future__ import annotations
 
@@ -26,6 +26,22 @@ _REFER_DISPLAY_RE = re.compile(
 )
 _REFER_CONTENT_RE = re.compile(
     r"<content(?:\s[^>]*)?>\s*(?:<!\[CDATA\[(.*?)\]\]>|(.*?))\s*</content>",
+    re.I | re.S,
+)
+_SYSTEM_TYPES = {
+    "10000",
+    "10002",
+    "sysmsgtemplate",
+    "pat",
+    "revokemsg",
+    "secmsg",
+    "ilinkvoip",
+    "voipmt",
+    "mmchatroomtopmsg",
+    "roomtoolstips",
+}
+_LINK_NICK_RE = re.compile(
+    r"<nickname(?:\s[^>]*)?>\s*(?:<!\[CDATA\[(.*?)\]\]>|(.*?))\s*</nickname>",
     re.I | re.S,
 )
 
@@ -293,10 +309,112 @@ def _rich_from_regex(msg_type: Any, raw_xml: str, text: str, media_url: str) -> 
     return None
 
 
+def _as_list(value: Any) -> list:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def is_system_notice(msg_type: Any, raw_xml: str = "") -> bool:
+    mt = str(msg_type or "")
+    if mt in _SYSTEM_TYPES:
+        return True
+    raw = (raw_xml or "").lstrip().lower()
+    return raw.startswith("<sysmsg")
+
+
+def _system_links_from_dict(data: dict) -> list:
+    sysmsg = data.get("sysmsg") if isinstance(data.get("sysmsg"), dict) else data
+    tmpl = sysmsg.get("sysmsgtemplate") if isinstance(sysmsg, dict) else None
+    if not isinstance(tmpl, dict):
+        return []
+    content = tmpl.get("content_template") if isinstance(tmpl.get("content_template"), dict) else tmpl
+    links = []
+    seen = set()
+    link_list = content.get("link_list") if isinstance(content.get("link_list"), dict) else {}
+    for link in _as_list(link_list.get("link")):
+        item = link if isinstance(link, dict) else {}
+        link_type = str(item.get("type") or "")
+        if link_type and link_type != "link_profile":
+            continue
+        members = item.get("memberlist") if isinstance(item.get("memberlist"), dict) else {}
+        for member in _as_list(members.get("member")):
+            row = member if isinstance(member, dict) else {}
+            name = _text_field(row.get("nickname") or row.get("displayname"))
+            wxid = _text_field(row.get("username"))
+            if name and wxid and name not in seen:
+                seen.add(name)
+                links.append({"name": name})
+    return links
+
+
+def _system_links_from_xml(raw_xml: str) -> list:
+    raw = raw_xml or ""
+    if "sysmsgtemplate" not in raw.lower() and "link_profile" not in raw.lower():
+        return []
+    links = []
+    seen = set()
+    for match in _LINK_NICK_RE.finditer(raw):
+        name = _first_group(match)
+        if name and name not in seen:
+            seen.add(name)
+            links.append({"name": name})
+    return links
+
+
+def system_rich(msg_type: Any, raw_xml: str, text: str = "", data: Optional[dict] = None) -> Optional[Dict[str, Any]]:
+    if not is_system_notice(msg_type, raw_xml):
+        return None
+    links = _system_links_from_dict(data) if isinstance(data, dict) else []
+    if not links:
+        links = _system_links_from_xml(raw_xml)
+    rich: Dict[str, Any] = {"kind": "system", "text": text or ""}
+    if links:
+        rich["links"] = links
+    return rich
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def video_rich(msg_type: Any, raw_xml: str, text: str = "", data: Optional[dict] = None) -> Optional[Dict[str, Any]]:
+    raw = raw_xml or ""
+    mt = str(msg_type or "")
+    if mt not in ("43", "video") and "videomsg" not in raw.lower() and (text or "").strip() != "[视频]":
+        return None
+    video = {}
+    if isinstance(data, dict):
+        msg = data.get("msg") if isinstance(data.get("msg"), dict) else data
+        if isinstance(msg, dict) and isinstance(msg.get("videomsg"), dict):
+            video = msg.get("videomsg") or {}
+    if not video and mt not in ("43", "video") and (text or "").strip() != "[视频]":
+        return None
+    rich: Dict[str, Any] = {
+        "kind": "video",
+        "text": text or "[视频]",
+        "duration": _as_int(video.get("playlength")),
+        "width": _as_int(video.get("cdnthumbwidth")),
+        "height": _as_int(video.get("cdnthumbheight")),
+    }
+    return rich
+
+
 def build_rich(msg_type: Any, raw_xml: str, text: str = "", media_url: str = "") -> Optional[Dict[str, Any]]:
     """返回前端可用的 rich 结构；普通文本返回 None。"""
     media_url = media_url or ""
     data = _parse_dict(raw_xml)
+    system = system_rich(msg_type, raw_xml or "", text or "", data)
+    if system:
+        return system
+    video = video_rich(msg_type, raw_xml or "", text or "", data)
+    if video:
+        return video
     rich = None
     if data:
         rich = _rich_from_dict(msg_type, data, text or "", media_url)

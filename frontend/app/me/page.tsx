@@ -33,6 +33,7 @@ export default function MePage() {
               <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${badgeCls}`}>{badge}</span>
             </div>
             <p className="mt-1 select-all truncate text-sm text-muted">微信号：{data?.wxid || "—"}</p>
+            {data?.receiveMessages === false && <p className="mt-1 text-xs text-warn">仅插件模式，不收录新消息</p>}
           </div>
         </div>
         {accounts.length > 1 && (

@@ -365,7 +365,7 @@ function ContactDetail({
             <Cell label="类型" value={item.isGroup ? "群聊" : "个人"} chevron={false} />
           </CellGroup>
           <CellGroup>
-            <Cell label="接收消息" desc="开启后该联系人的消息会被收录和推送" value={<Switch checked={!!item.isReceive} onChange={onReceive} />} chevron={false} />
+            <Cell label="接收消息" desc="开启后该联系人的消息会入库并推送；关闭后仍会处理插件" value={<Switch checked={!!item.isReceive} onChange={onReceive} />} chevron={false} />
           </CellGroup>
           <div className="mt-6 px-4 md:px-0">
             <Link href={chatHref} className={`${btnPrimary} block py-3 text-center text-[16px]`}>

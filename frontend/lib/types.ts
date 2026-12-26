@@ -23,7 +23,14 @@ export type AccountItem = {
   baseurl: string;
   deviceId: string;
   ntfyUrl?: string;
+  receiveMessages?: boolean;
   login: string | null;
+  pending?: boolean;
+};
+
+export type DetachedAccount = {
+  id: string;
+  wxid: string;
   pending?: boolean;
 };
 
@@ -31,6 +38,7 @@ export type AccountsPayload = {
   current: string;
   multi: boolean;
   items: AccountItem[];
+  detached?: DetachedAccount[];
 };
 
 export type StatusPayload = {
@@ -45,6 +53,7 @@ export type StatusPayload = {
   lastHeartbeat: string;
   queue: number;
   deviceId: string;
+  receiveMessages?: boolean;
   flow: LoginFlow;
   guard?: GuardState;
   sync?: {
@@ -58,7 +67,7 @@ export type StatusPayload = {
 };
 
 export type MessageRich = {
-  kind: "emoji" | "link" | "quote" | "hongbao" | string;
+  kind: "emoji" | "link" | "quote" | "hongbao" | "system" | "video" | string;
   text?: string;
   desc?: string;
   url?: string;
@@ -69,6 +78,10 @@ export type MessageRich = {
   author?: string;
   ref?: string;
   sendId?: string;
+  links?: { name: string }[];
+  duration?: number;
+  width?: number;
+  height?: number;
 };
 
 export type MessageItem = {

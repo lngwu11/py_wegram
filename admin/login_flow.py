@@ -1,6 +1,8 @@
 import time
 from typing import Any, Optional
 
+from loguru import logger
+
 import config
 from utils import call_wechat_api
 
@@ -69,11 +71,49 @@ def _scan_status(result: dict) -> Optional[int]:
     data = result.get("Data")
     if not isinstance(data, dict):
         return None
+    if "status" not in data and "Status" not in data:
+        # wechat861 的 protobuf omitempty 会省略 status=0，扫码等待中仍算未确认
+        if any(key in data for key in ("uuid", "Uuid", "nickName", "NickName", "userName", "UserName", "expiredTime", "ExpiredTime")):
+            return 0
+        return None
     status = data.get("status", data.get("Status"))
     try:
         return int(status)
     except (TypeError, ValueError):
         return None
+
+
+def _extract_login_wxid(result: Any) -> str:
+    """从扫码确认/登录成功响应里取出微信号。新账号此时配置里还没有 wxid。"""
+    if not isinstance(result, dict):
+        return ""
+    data = result.get("Data")
+    candidates = []
+    if isinstance(data, dict):
+        acct = data.get("acctSectResp") or data.get("AcctSectResp") or {}
+        if isinstance(acct, dict):
+            candidates.extend((acct.get("userName"), acct.get("UserName"), acct.get("wxid"), acct.get("Wxid")))
+        candidates.extend((
+            data.get("userName"),
+            data.get("UserName"),
+            data.get("wxid"),
+            data.get("Wxid"),
+            data.get("WxId"),
+        ))
+    for value in candidates:
+        if isinstance(value, str) and _looks_like_wxid(value):
+            return value.strip()
+    found = _find_wxid(data)
+    if found:
+        return found
+    try:
+        from admin.accounts import bound_optional
+        acc = bound_optional()
+        if acc is not None:
+            return (acc.wxid or "").strip()
+    except Exception:
+        pass
+    return ""
 
 
 def apply_wxid(wxid: str) -> None:
@@ -121,6 +161,16 @@ def _extract_verify_payload(result: dict) -> dict:
 
 
 async def _open_heartbeat(wxid: str) -> str:
+    wxid = (wxid or "").strip()
+    if not wxid:
+        logger.warning("开启自动心跳跳过：还没有微信号")
+        _set_state(
+            phase="heartbeat_failed",
+            step="heartbeat",
+            message="还没有微信号，请先完成扫码登录再开启心跳",
+            needCode=False,
+        )
+        return state["message"]
     _set_state(
         phase="opening_heartbeat",
         step="heartbeat",
@@ -224,20 +274,10 @@ async def check_qr() -> dict:
         return public_state()
     msg = result.get("Message") or ""
     if result.get("Success") and ("登录成功" in msg):
-        wxid = _find_wxid(result.get("Data")) or config.cfg.service.wxid
-        if wxid:
-            apply_wxid(wxid)
-        _set_state(phase="opening_heartbeat", step="confirm", message="手机已确认，正在完成登录", scanStatus=2)
-        await _open_heartbeat(wxid)
-        return public_state()
+        return await _finish_login(result)
     status = _scan_status(result)
     if status == 2 and result.get("Success"):
-        wxid = _find_wxid(result.get("Data")) or config.cfg.service.wxid
-        if wxid:
-            apply_wxid(wxid)
-        _set_state(phase="opening_heartbeat", step="confirm", message="手机已确认，正在完成登录", scanStatus=2)
-        await _open_heartbeat(wxid)
-        return public_state()
+        return await _finish_login(result)
     if status == 1:
         _set_state(phase="scan", step="wait_confirm", message="已扫码，请在手机微信上确认登录", scanStatus=1)
         return public_state()
@@ -276,18 +316,31 @@ async def submit_code(code: str) -> dict:
         state.get("uuid") or "", code, state.get("ticket") or ""
     )
     if isinstance(result, dict) and result.get("Success"):
-        wxid = _find_wxid(result.get("Data")) or config.cfg.service.wxid
-        if wxid:
-            apply_wxid(wxid)
-        await _open_heartbeat(wxid)
-        return public_state()
+        return await _finish_login(result)
     message = result.get("Message") if isinstance(result, dict) else "验证码提交失败：协议服务无响应"
     _set_state(phase="need_code", step="verify", message=message or "验证码提交失败")
     return public_state()
 
 
+async def _finish_login(result: dict) -> dict:
+    wxid = _extract_login_wxid(result)
+    if not wxid:
+        logger.warning("扫码已确认，但响应里还没有微信号，暂不开启心跳")
+        _set_state(
+            phase="scan",
+            step="wait_confirm",
+            message="手机已确认，正在等待协议返回微信号",
+            scanStatus=2,
+        )
+        return public_state()
+    apply_wxid(wxid)
+    _set_state(phase="opening_heartbeat", step="confirm", message="手机已确认，正在完成登录", scanStatus=2)
+    await _open_heartbeat(wxid)
+    return public_state()
+
+
 async def open_heartbeat() -> dict:
-    wxid = config.cfg.service.wxid
+    wxid = (config.cfg.service.wxid or "").strip()
     await _open_heartbeat(wxid)
     return public_state()
 

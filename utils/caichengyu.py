@@ -150,8 +150,8 @@ async def handle_image(msg_id, from_wxid, content):
         weekday = datetime.datetime.today().weekday()
         logger.debug(f"weekday={weekday} weekdays={ccy['weekdays']}")
         if weekday in ccy["weekdays"]:
-            # 延时3秒发送文本消息
-            time.sleep(3)
+            # 延时1秒发送文本消息
+            time.sleep(1)
             logger.info(f"发送文本：{value}")
             await call_wechat_api.send_text(from_wxid, value)
 

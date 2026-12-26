@@ -27,10 +27,26 @@ async def send_text(to_wxid: str, text: str) -> any:
 
 async def auto_heart_beat(wxid: str) -> any:
     # AutoHeartBeat 用 query 读 wxid（c.GetString），不能放 JSON body
+    wxid = (wxid or "").strip()
+    if not wxid:
+        return {
+            "Success": False,
+            "Code": -8,
+            "Message": "还没有微信号，无法开启自动心跳",
+            "Data": None,
+        }
     return await wechat_api("AUTO_HEART_BEAT", query_params={"wxid": wxid})
 
 
 async def auto_heart_beat_log(wxid: str, timeout: int = 5) -> any:
+    wxid = (wxid or "").strip()
+    if not wxid:
+        return {
+            "Success": False,
+            "Code": -8,
+            "Message": "还没有微信号，无法查询心跳日志",
+            "Data": [],
+        }
     params = {
         "wxid": wxid,
     }

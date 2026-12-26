@@ -459,15 +459,20 @@ class MessageStore:
 
     def list_peers(self, kind: str, self_wxid: str) -> list:
         self._ensure_conversations(self_wxid)
-        peer_filter = self._peer_filter_sql(kind, "peer")
+        peer_filter = self._peer_filter_sql(kind, "c.peer")
         with self.lock:
             rows = self.conn.execute(
                 f"""
-                SELECT peer, last_text AS text, contact_name, sender_name,
-                       last_time AS create_time, total, unread
-                FROM conversations
-                WHERE peer != '' AND {peer_filter}
-                ORDER BY last_time DESC, last_msg_id DESC
+                SELECT c.peer, c.last_text AS text, c.contact_name,
+                       CASE WHEN m.msg_type IN (
+                         '10000','10002','sysmsgtemplate','pat','revokemsg','secmsg',
+                         'ilinkvoip','voipmt','mmchatroomtopmsg','roomtoolstips'
+                       ) THEN '' ELSE c.sender_name END AS sender_name,
+                       c.last_time AS create_time, c.total, c.unread
+                FROM conversations c
+                LEFT JOIN messages m ON m.msg_id = c.last_msg_id
+                WHERE c.peer != '' AND {peer_filter}
+                ORDER BY c.last_time DESC, c.last_msg_id DESC
                 """
             ).fetchall()
         out = []
@@ -614,6 +619,10 @@ class MessageStore:
                     send_id = str(rich.get("sendId") or "")
                     if send_id and self.hongbao_status(send_id) == "ok":
                         rich["desc"] = "已领取"
+                if rich.get("kind") == "video":
+                    rich["thumb"] = config.account_url(
+                        "/admin/media/video-thumb/" + str(item.get("msg_id") or "")
+                    )
                 item["rich"] = rich
         except Exception:
             pass

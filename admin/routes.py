@@ -27,6 +27,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/admin/api/logout", admin_sign_out)
     app.router.add_get("/admin/api/accounts", admin_accounts)
     app.router.add_post("/admin/api/accounts", admin_account_add)
+    app.router.add_delete("/admin/api/accounts/{account_id}", admin_account_remove)
+    app.router.add_post("/admin/api/accounts/{account_id}/restore", admin_account_restore)
     app.router.add_get("/admin/api/status", admin_status)
     app.router.add_get("/admin/api/heartbeat-log", admin_heartbeat_log)
     app.router.add_get("/admin/api/config", admin_get_config)
@@ -73,6 +75,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/admin/ws/messages", admin_message_ws)
     app.router.add_get("/admin/media/sticker/{msg_id}", admin_sticker)
     app.router.add_get("/admin/media/image/{msg_id}", admin_image)
+    app.router.add_get("/admin/media/video-thumb/{msg_id}", admin_video_thumb)
     app.router.add_get("/admin/media/{tail:.*}", admin_media)
     app.router.add_get(r"/admin/avatar/{wxid:.+}", admin_avatar)
     app.router.add_route("OPTIONS", "/admin/{tail:.*}", options_ok)
@@ -145,6 +148,7 @@ async def admin_accounts(_request):
         "current": accounts.current_id(),
         "multi": accounts.multi(),
         "items": items,
+        "detached": accounts.list_detached(),
     })
 
 
@@ -160,6 +164,28 @@ async def admin_account_add(request):
     except Exception as e:
         return _json({"ok": False, "message": str(e)}, status=500)
     return _json({"ok": True, "item": item})
+
+
+async def admin_account_remove(request):
+    account_id = (request.match_info.get("account_id") or "").strip()
+    try:
+        result = accounts.remove_account(account_id)
+    except ValueError as e:
+        return _json({"ok": False, "message": str(e)}, status=400)
+    except Exception as e:
+        return _json({"ok": False, "message": str(e)}, status=500)
+    return _json({"ok": True, **result})
+
+
+async def admin_account_restore(request):
+    account_id = (request.match_info.get("account_id") or "").strip()
+    try:
+        item = accounts.restore_account(account_id)
+    except ValueError as e:
+        return _json({"ok": False, "message": str(e)}, status=400)
+    except Exception as e:
+        return _json({"ok": False, "message": str(e)}, status=500)
+    return _json({"ok": True, "item": item, "current": accounts.current_id()})
 
 
 async def admin_status(_request):
@@ -192,6 +218,7 @@ async def admin_status(_request):
         "flow": login_flow.public_state(),
         "guard": _guard_snapshot(),
         "sync": _sync_snapshot(),
+        "receiveMessages": bool(accounts.current().receive_messages),
     })
 
 
@@ -200,7 +227,10 @@ async def admin_heartbeat_log(_request):
 
     acc = accounts.current()
     last = ""
-    log = await call_wechat_api.auto_heart_beat_log(config.cfg.service.wxid, timeout=3)
+    wxid = (config.cfg.service.wxid or "").strip()
+    if not wxid:
+        return _json({"lastHeartbeat": acc.last_heartbeat or ""})
+    log = await call_wechat_api.auto_heart_beat_log(wxid, timeout=3)
     if isinstance(log, dict):
         data = log.get("Data") or []
         if data:
@@ -220,6 +250,7 @@ async def admin_get_config(_request):
     data["service"]["device_id"] = acc.device_id
     data["account"] = acc.public()
     data["media"] = {"max_video_bytes": acc.max_video_bytes}
+    data["receive_messages"] = bool(acc.receive_messages)
     return _json(data)
 
 
@@ -237,6 +268,7 @@ async def admin_put_config(request):
             device_id=body.get("device_id") if "device_id" in body else None,
             ntfy_url=body.get("ntfy_url") if "ntfy_url" in body else None,
             max_video_bytes=max_video_bytes,
+            receive_messages=body.get("receive_messages") if "receive_messages" in body else None,
         )
     except Exception as e:
         return _json({"ok": False, "message": str(e)}, status=400)
@@ -949,6 +981,18 @@ async def admin_image(request):
     if not path:
         return _json({"ok": False, "message": "图片不可用"}, status=404)
     return web.FileResponse(path)
+
+
+async def admin_video_thumb(request):
+    from admin.chat_video import ensure_video_thumb
+
+    msg_id = (request.match_info.get("msg_id") or "").strip()
+    path = await ensure_video_thumb(msg_id)
+    if not path:
+        return _json({"ok": False, "message": "视频封面不可用"}, status=404)
+    resp = web.FileResponse(path)
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    return resp
 
 
 async def admin_media(request):

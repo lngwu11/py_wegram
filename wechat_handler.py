@@ -213,6 +213,34 @@ async def _get_sender_info(from_wxid: str, sender_wxid: str, contact_name: str =
     return sender_name
 
 
+def _conversation_peer(from_wxid: str, to_wxid: str) -> str:
+    self_wxid = (config.WXID or "").strip()
+    if str(from_wxid or "").endswith("@chatroom"):
+        return from_wxid
+    if self_wxid and from_wxid == self_wxid:
+        return to_wxid
+    return from_wxid
+
+
+def _receive_flag(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "no", "off")
+    if value is None:
+        return True
+    return bool(value)
+
+
+async def _contact_receive_enabled(from_wxid: str, to_wxid: str) -> bool:
+    """联系人未建档时默认收录；关闭 isReceive 后该会话不再入库。"""
+    peer = _conversation_peer(from_wxid, to_wxid)
+    if not peer:
+        return True
+    contact = await contact_manager.get_contact(peer)
+    if not contact:
+        return True
+    return _receive_flag(contact.get("isReceive", True))
+
+
 async def _get_chat(from_wxid: str) -> Optional[int]:
     """获取或创建聊天群组"""
     # 读取contact映射
@@ -317,7 +345,12 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
             or from_wxid == 'notification_messages'
             or msg_type in black_list
         )
-        if not skip_archive:
+        from admin.accounts import receive_messages_enabled
+        collect = receive_messages_enabled()
+        peer_collect = False
+        if collect and not skip_archive:
+            peer_collect = await _contact_receive_enabled(from_wxid, to_wxid)
+        if peer_collect:
             try:
                 await archive_incoming(
                     msg_id, new_msg_id, msg_type, original_type,
@@ -328,16 +361,22 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
                 logger.error(f"归档消息失败: {e}")
 
         # ========== 获取联系人和发送者信息（日志与业务共用） ==========
-        contact_name, avatar_url = await _get_contact_info(from_wxid, content, push_content)
-        sender_name = await _get_sender_info(from_wxid, sender_wxid, contact_name)
-        if not skip_archive:
+        need_names = peer_collect or (
+            msg_type == 2001 and from_wxid.endswith("@chatroom") and enabled("qhb")
+        )
+        contact_name, avatar_url = "", ""
+        sender_name = ""
+        if need_names:
+            contact_name, avatar_url = await _get_contact_info(from_wxid, content, push_content)
+            sender_name = await _get_sender_info(from_wxid, sender_wxid, contact_name)
+        if peer_collect:
             try:
                 await archive_names(msg_id, contact_name, sender_name)
             except Exception as e:
                 logger.error(f"更新消息名称失败: {e}")
 
         # open_chat 等黑名单噪音：不入库也不打日志；公众号链接仍跳过刷屏
-        if (not skip_archive) and not (locale.type(msg_type) == "链接" and from_wxid.startswith('gh_')):
+        if peer_collect and not (locale.type(msg_type) == "链接" and from_wxid.startswith('gh_')):
             msg_time = datetime.datetime.fromtimestamp(int(create_time)).strftime("%Y-%m-%d %H:%M:%S")
             preview = format_log_content(msg_type, content, push_content)
             logger.info(
@@ -351,7 +390,7 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
                 (sender_wxid == config.WXID and msg_type == "revokemsg")):  # 自己撤回的消息
             return
 
-        if msg_type == 37:
+        if peer_collect and msg_type == 37:
             try:
                 raw = message_info.get("Content") or ""
                 if isinstance(raw, dict):
@@ -380,7 +419,7 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
 
             # 过滤不抢的群
             if all(name not in contact_name for name in (get_config("qhb").get("blacklist") or [])):
-                await asyncio.sleep(random.randint(1, 5))
+                await asyncio.sleep(random.randint(1, 3))
                 logger.warning("~~~~~抢hb~~~~~~~")
                 hb = await wechat_tenpay.auto_hong_bao(from_wxid, message_info['Content'])
                 status = (hb or {}).get("status") or "failed"
@@ -419,7 +458,7 @@ async def _process_message_async(message_info: Dict[str, Any]) -> None:
         elif msg_type == 1:
             """处理文本消息"""
 
-            if to_wxid == "filehelper" and content.startswith('/'):
+            if peer_collect and to_wxid == "filehelper" and content.startswith('/'):
                 await filehelper.handle_cmd(content, to_wxid)
 
             # 处理成语

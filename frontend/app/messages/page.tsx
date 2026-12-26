@@ -379,8 +379,9 @@ function MessagesInner() {
   }
 
   const login = status.data?.login;
+  const pluginOnly = status.data?.receiveMessages === false;
   const total = unreadTotal.data?.total || 0;
-  const stateText = login === "offline" ? "(未连接)" : status.data?.sync?.running ? "(收取中…)" : total > 0 ? `(${total > 99 ? "99+" : total})` : "";
+  const stateText = pluginOnly ? "(仅插件)" : login === "offline" ? "(未连接)" : status.data?.sync?.running ? "(收取中…)" : total > 0 ? `(${total > 99 ? "99+" : total})` : "";
   const loadingList = folder === "chat" ? chats.isLoading && !chats.data : officials.isLoading && !officials.data;
   const title = current?.title || nav.name || peer;
 
@@ -393,6 +394,11 @@ function MessagesInner() {
             <div className="shrink-0 px-2 py-2 md:flex md:h-14 md:items-center md:px-3">
               <SearchBox value={q} onChange={setQ} />
             </div>
+            {pluginOnly && folder === "chat" && (
+              <p className="shrink-0 border-b border-line bg-[#fff8ee] px-3 py-2 text-xs leading-5 text-warn">
+                当前账号已关闭消息收录。新消息不会入库，猜成语和抢红包仍会处理回调。可在设置里重新开启接收消息。
+              </p>
+            )}
           </>
         ) : (
           <PageHeader title="订阅号消息" onBack={back} />
